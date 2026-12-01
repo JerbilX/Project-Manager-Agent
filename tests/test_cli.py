@@ -12,10 +12,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from project_manager.audit_ingestor import AuditIngestError
+from project_manager.batch_creator import BatchCreateError
 from project_manager.cli import main
 from project_manager.models import (
     AuditIngestItem,
     AuditIngestReport,
+    BatchCreateItem,
+    BatchCreateReport,
     BatchInspectionBundle,
     BatchSummaryItem,
     BatchSummaryReport,
@@ -223,6 +226,65 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(fail_code, 1)
         fail_payload = json.loads(fail_buf.getvalue())
         self.assertFalse(fail_payload["passed"])
+
+    @patch("project_manager.cli.create_batch_from_spec")
+    def test_cli_create_batch_dry_run_confirm_and_error(
+        self,
+        mock_create_batch: unittest.mock.MagicMock,
+    ) -> None:
+        mock_create_batch.return_value = BatchCreateReport(
+            repo="JerbilX/Repo",
+            spec_path="/tmp/batch_spec.json",
+            dry_run=True,
+            epic="Epic X",
+            total_issues=1,
+            topological_order=["T1"],
+            items=[
+                BatchCreateItem(
+                    key="T1",
+                    title="feat(epic): base",
+                    ceremony=CeremonyLevel.N2,
+                    body="body",
+                    rendered_body="rendered",
+                )
+            ],
+        )
+        out_buf = io.StringIO()
+        with redirect_stdout(out_buf):
+            code = main(["create-batch", "JerbilX/Repo", "--spec", "/tmp/batch_spec.json"])
+        self.assertEqual(code, 0)
+        mock_create_batch.assert_called_once_with(
+            "JerbilX/Repo",
+            spec_path="/tmp/batch_spec.json",
+            confirm=False,
+        )
+        payload = json.loads(out_buf.getvalue())
+        self.assertTrue(payload["dry_run"])
+        self.assertEqual(payload["topological_order"], ["T1"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "created.json"
+            code_confirm = main(
+                [
+                    "create-batch",
+                    "JerbilX/Repo",
+                    "--spec",
+                    "/tmp/batch_spec.json",
+                    "--confirm",
+                    "--out",
+                    str(out_file),
+                ]
+            )
+            self.assertEqual(code_confirm, 0)
+            self.assertTrue(out_file.is_file())
+        self.assertEqual(mock_create_batch.call_args.kwargs["confirm"], True)
+
+        mock_create_batch.side_effect = BatchCreateError("Dependency cycle detected")
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            err_code = main(["create-batch", "JerbilX/Repo", "--spec", "/tmp/bad_spec.json", "--dry-run"])
+        self.assertEqual(err_code, 1)
+        self.assertIn("Dependency cycle detected", err_buf.getvalue())
 
 
 if __name__ == "__main__":
