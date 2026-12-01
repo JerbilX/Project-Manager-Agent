@@ -12,21 +12,23 @@ from pathlib import Path
 from typing import Any
 
 from project_manager.inspector import (
+    DEPENDS_KEYWORD_PATTERN,
     InspectorError,
     classify_issue,
+    find_dependency_cycles,
+    iter_non_fenced_lines,
     parse_ceremony_header,
-    parse_model_header,
     plan_batch_execution,
     resolve_issue_model,
     resolve_repo,
     run_cmd,
 )
+from project_manager.issue_writer import create_github_issue, ensure_issue_metadata_header
 from project_manager.models import (
     BatchCreateItem,
     BatchCreateReport,
     BatchIssue,
     CeremonyLevel,
-    ModelProfile,
 )
 
 _CONVENTIONAL_TITLE_RE = re.compile(
@@ -38,9 +40,10 @@ _REQUIRED_N2_HEADINGS: tuple[str, ...] = (
     "### Objetivos Técnicos",
     "### Criterios de Aceptación",
 )
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-_ISSUE_URL_NUM_RE = re.compile(r"/issues/(\d+)(?:\b|$)")
-_FALLBACK_NUM_RE = re.compile(r"#?(\d+)\b")
+_ALLOWED_ROOT_KEYS: frozenset[str] = frozenset({"epic", "summary", "issues"})
+_ALLOWED_ITEM_KEYS: frozenset[str] = frozenset(
+    {"key", "title", "ceremony", "body", "labels", "depends_on_keys"}
+)
 
 
 class BatchCreateError(RuntimeError):
@@ -60,10 +63,27 @@ class _ValidatedSpecItem:
     depends_on_keys: list[str]
 
 
+def _reject_unknown_keys(
+    mapping: dict[str, Any],
+    allowed: frozenset[str],
+    context: str,
+) -> None:
+    """Raise `BatchCreateError` if `mapping` contains keys outside `allowed`."""
+    unknown = sorted(str(key) for key in mapping if key not in allowed)
+    if unknown:
+        unknown_fmt = ", ".join(f"'{k}'" for k in unknown)
+        allowed_fmt = ", ".join(f"'{k}'" for k in sorted(allowed))
+        raise BatchCreateError(
+            f"Unknown property {unknown_fmt} in {context} (allowed: {allowed_fmt})."
+        )
+
+
 def _require_non_empty_str(value: Any, field_name: str, context: str) -> str:
     """Validate that `value` is a non-empty string after stripping."""
     if not isinstance(value, str) or not value.strip():
-        raise BatchCreateError(f"Invalid or missing '{field_name}' in {context}: expected non-empty string.")
+        raise BatchCreateError(
+            f"Invalid or missing '{field_name}' in {context}: expected non-empty string."
+        )
     return value.strip()
 
 
@@ -121,15 +141,7 @@ def _validate_ceremony(raw_ceremony: Any, key: str) -> CeremonyLevel:
 
 def _validate_n2_headings(body: str, key: str) -> None:
     """Require exact `issue-driven-workflow` N2 section headings outside code fences."""
-    non_fenced_lines: set[str] = set()
-    in_fence = False
-    for line in body.splitlines():
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            non_fenced_lines.add(line.strip())
-
+    non_fenced_lines = {line.strip() for line in iter_non_fenced_lines(body)}
     missing = [heading for heading in _REQUIRED_N2_HEADINGS if heading not in non_fenced_lines]
     if missing:
         joined = ", ".join(f"'{h}'" for h in missing)
@@ -143,7 +155,11 @@ def _parse_spec_item(raw_item: Any, idx: int, seen_keys: set[str]) -> _Validated
     if not isinstance(raw_item, dict):
         raise BatchCreateError(f"Batch spec item at index {idx} must be a JSON object.")
 
-    key = _require_non_empty_str(raw_item.get("key"), "key", f"index {idx}")
+    raw_key = raw_item.get("key")
+    key_ctx = f"item '{raw_key.strip()}'" if isinstance(raw_key, str) and raw_key.strip() else f"index {idx}"
+    _reject_unknown_keys(raw_item, _ALLOWED_ITEM_KEYS, key_ctx)
+
+    key = _require_non_empty_str(raw_key, "key", f"index {idx}")
     if key in seen_keys:
         raise BatchCreateError(f"Duplicate issue key '{key}' in batch spec.")
     seen_keys.add(key)
@@ -186,47 +202,6 @@ def _parse_spec_item(raw_item: Any, idx: int, seen_keys: set[str]) -> _Validated
     )
 
 
-def _find_cycle_keys(deps_graph: dict[str, list[str]]) -> list[str]:
-    """Extract keys participating in strongly connected dependency cycles."""
-    index = 0
-    indices: dict[str, int] = {}
-    lowlink: dict[str, int] = {}
-    on_stack: set[str] = set()
-    stack: list[str] = []
-    cycle_keys: list[str] = []
-
-    def strongconnect(node: str) -> None:
-        nonlocal index
-        indices[node] = index
-        lowlink[node] = index
-        index += 1
-        stack.append(node)
-        on_stack.add(node)
-
-        for dep in deps_graph.get(node, []):
-            if dep not in indices:
-                strongconnect(dep)
-                lowlink[node] = min(lowlink[node], lowlink[dep])
-            elif dep in on_stack:
-                lowlink[node] = min(lowlink[node], indices[dep])
-
-        if lowlink[node] == indices[node]:
-            scc: list[str] = []
-            while True:
-                member = stack.pop()
-                on_stack.remove(member)
-                scc.append(member)
-                if member == node:
-                    break
-            if len(scc) > 1 or (len(scc) == 1 and scc[0] in deps_graph.get(scc[0], [])):
-                cycle_keys.extend(reversed(scc))
-
-    for key in deps_graph:
-        if key not in indices:
-            strongconnect(key)
-    return cycle_keys
-
-
 def _topological_sort_spec_items(items: list[_ValidatedSpecItem]) -> list[_ValidatedSpecItem]:
     """Validate `depends_on_keys` DAG invariants and sort items topologically (Kahn's algorithm)."""
     by_key = {item.key: item for item in items}
@@ -264,11 +239,10 @@ def _topological_sort_spec_items(items: list[_ValidatedSpecItem]) -> list[_Valid
                 heapq.heappush(heap, (by_key[child_key].spec_index, child_key))
 
     if len(ordered) != len(items):
-        cycle_nodes = _find_cycle_keys(deps_graph)
-        seen: set[str] = set()
-        unique_cycle = [k for k in cycle_nodes if not (k in seen or seen.add(k))]  # type: ignore[func-returns-value]
+        cycles = find_dependency_cycles(deps_graph)
+        cycle_keys = [key for scc in cycles for key in scc]
         raise BatchCreateError(
-            f"Dependency cycle detected in batch spec involving keys: {', '.join(unique_cycle)}."
+            f"Dependency cycle detected in batch spec involving keys: {', '.join(cycle_keys)}."
         )
 
     return ordered
@@ -292,6 +266,7 @@ def load_and_validate_batch_spec(spec_path: str | Path) -> tuple[str, list[_Vali
 
     epic = ""
     if isinstance(payload, dict):
+        _reject_unknown_keys(payload, _ALLOWED_ROOT_KEYS, "batch spec root")
         raw_epic = payload.get("epic", payload.get("summary", ""))
         if raw_epic is not None and not isinstance(raw_epic, str):
             raise BatchCreateError("Invalid 'epic' field in batch spec: expected string.")
@@ -313,101 +288,26 @@ def load_and_validate_batch_spec(spec_path: str | Path) -> tuple[str, list[_Vali
     return epic, ordered_items
 
 
-def _ensure_metadata_headers(
-    body: str,
-    ceremony: CeremonyLevel,
-    model_profile: ModelProfile,
-    recommended_model: str,
-) -> str:
-    """Ensure both `**Ceremony:**` and `**Model:**` headers appear outside code fences."""
-    has_ceremony = parse_ceremony_header(body) is not None
-    has_model = parse_model_header(body) is not None
-    if has_ceremony and has_model:
-        return body
-
-    ceremony_line = f"**Ceremony:** {ceremony.value}"
-    model_line = f"**Model:** {model_profile.value} ({recommended_model})"
-
-    if has_ceremony and not has_model:
-        out_lines: list[str] = []
-        inserted = False
-        in_fence = False
-        for line in body.splitlines():
-            if _FENCE_RE.match(line):
-                in_fence = not in_fence
-            out_lines.append(line)
-            if not inserted and not in_fence and parse_ceremony_header(line) is not None:
-                out_lines.append(model_line)
-                inserted = True
-        if inserted:
-            return "\n".join(out_lines)
-
-    if has_model and not has_ceremony:
-        out_lines = []
-        inserted = False
-        in_fence = False
-        for line in body.splitlines():
-            if _FENCE_RE.match(line):
-                in_fence = not in_fence
-            if not inserted and not in_fence and parse_model_header(line) is not None:
-                out_lines.append(ceremony_line)
-                inserted = True
-            out_lines.append(line)
-        if inserted:
-            return "\n".join(out_lines)
-
-    return f"{ceremony_line}\n{model_line}\n\n{body}"
+def _has_non_fenced_dependency(text: str, token: str) -> bool:
+    """Return True if `text` already declares `#<token>` as a dependency outside code fences."""
+    pattern = re.compile(
+        rf"{DEPENDS_KEYWORD_PATTERN}\s+#{re.escape(token)}(?![0-9A-Za-z_<>-])",
+        re.IGNORECASE,
+    )
+    return any(pattern.search(line) for line in iter_non_fenced_lines(text))
 
 
 def _render_issue_body(enriched_body: str, dep_tokens: list[str]) -> str:
-    """Prepend `Depends on #<token>` headers for dependent issues without duplicating lines."""
+    """Prepend `Depends on #<token>` headers for dependent issues without prefix or fence bugs."""
     dep_lines = [
         f"Depends on #{token}"
         for token in dep_tokens
-        if f"Depends on #{token}" not in enriched_body
+        if not _has_non_fenced_dependency(enriched_body, token)
     ]
     if not dep_lines:
         return enriched_body
     dep_header = "\n".join(dep_lines)
     return f"{dep_header}\n\n{enriched_body}"
-
-
-def _parse_created_issue_output(output: str, key: str) -> tuple[int, str]:
-    """Extract `(issue_number, issue_url)` from `gh issue create` stdout."""
-    lines = [line.strip() for line in output.splitlines() if line.strip()]
-    last_line = lines[-1] if lines else output.strip()
-
-    url_match = _ISSUE_URL_NUM_RE.search(output)
-    if url_match:
-        return int(url_match.group(1)), last_line
-
-    fallback_match = _FALLBACK_NUM_RE.search(last_line)
-    if fallback_match:
-        return int(fallback_match.group(1)), last_line
-
-    raise BatchCreateError(
-        f"Could not parse created issue number from gh output for '{key}': {output.strip()}"
-    )
-
-
-def _create_github_issue(
-    repo: str,
-    title: str,
-    rendered_body: str,
-    labels: list[str],
-    key: str,
-) -> tuple[int, str]:
-    """Create a GitHub issue via `gh issue create` and return `(issue_number, issue_url)`."""
-    cmd = ["gh", "issue", "create", "--repo", repo, "--title", title, "--body", rendered_body]
-    for label in labels:
-        cmd.extend(["--label", label])
-
-    try:
-        proc = run_cmd(cmd)
-    except InspectorError as exc:
-        raise BatchCreateError(f"Failed to create GitHub issue for '{key}': {exc}") from exc
-
-    return _parse_created_issue_output(proc.stdout, key)
 
 
 def _detect_key_file_collisions(items: list[BatchCreateItem]) -> dict[str, list[str]]:
@@ -452,7 +352,7 @@ def _materialize_item(
     model_profile, recommended_model = resolve_issue_model(
         spec.body, spec.ceremony, requires_adr
     )
-    enriched_body = _ensure_metadata_headers(
+    enriched_body = ensure_issue_metadata_header(
         spec.body, spec.ceremony, model_profile, recommended_model
     )
 
@@ -477,7 +377,18 @@ def _materialize_item(
 
     resolved_deps = [key_to_issue_number[dep] for dep in spec.depends_on_keys]
     rendered_body = _render_issue_body(enriched_body, [str(num) for num in resolved_deps])
-    issue_num, issue_url = _create_github_issue(repo, spec.title, rendered_body, spec.labels, spec.key)
+    try:
+        issue_num, issue_url = create_github_issue(
+            repo,
+            spec.title,
+            rendered_body,
+            spec.labels,
+            spec.key,
+            runner=run_cmd,
+        )
+    except InspectorError as exc:
+        raise BatchCreateError(f"Failed to create GitHub issue for '{spec.key}': {exc}") from exc
+
     key_to_issue_number[spec.key] = issue_num
     combined_deps = resolved_deps + [
         ext for ext in external_deps if ext != issue_num and ext not in resolved_deps

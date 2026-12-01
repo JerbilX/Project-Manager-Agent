@@ -4,27 +4,24 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 from project_manager.inspector import (
     InspectorError,
     classify_issue,
-    parse_ceremony_header,
-    parse_model_header,
     plan_batch_execution,
     resolve_issue_model,
     resolve_repo,
     run_cmd,
 )
+from project_manager.issue_writer import create_github_issue, ensure_issue_metadata_header
 from project_manager.models import (
     AuditIngestItem,
     AuditIngestReport,
     AuditPriority,
     BatchIssue,
     CeremonyLevel,
-    ModelProfile,
 )
 
 _PRIORITY_RANK: dict[str, int] = {
@@ -32,9 +29,6 @@ _PRIORITY_RANK: dict[str, int] = {
     AuditPriority.MEDIUM.value: 2,
     AuditPriority.LOW.value: 1,
 }
-
-_ISSUE_URL_NUM_RE = re.compile(r"/issues/(\d+)(?:\b|$)")
-_FALLBACK_NUM_RE = re.compile(r"#?(\d+)\b")
 
 
 class AuditIngestError(RuntimeError):
@@ -65,36 +59,6 @@ def _optional_int(value: Any, field_name: str, finding_id: str) -> int | None:
         raise AuditIngestError(
             f"Invalid '{field_name}' in finding '{finding_id}': expected integer or null."
         ) from exc
-
-
-def _ensure_issue_metadata_header(
-    body: str,
-    ceremony: CeremonyLevel,
-    model_profile: ModelProfile,
-    recommended_model: str,
-) -> str:
-    """Ensure `**Model:**` (and `**Ceremony:**` if absent) appear in the issue body."""
-    if parse_model_header(body) is not None:
-        return body
-
-    model_line = f"**Model:** {model_profile.value} ({recommended_model})"
-    if parse_ceremony_header(body) is not None:
-        lines = body.splitlines()
-        inserted = False
-        out_lines: list[str] = []
-        in_fence = False
-        for line in lines:
-            if line.lstrip().startswith(("```", "~~~")):
-                in_fence = not in_fence
-            out_lines.append(line)
-            if not inserted and not in_fence and parse_ceremony_header(line) is not None:
-                out_lines.append(model_line)
-                inserted = True
-        if inserted:
-            return "\n".join(out_lines)
-
-    header = f"**Ceremony:** {ceremony.value}\n{model_line}"
-    return f"{header}\n\n{body}" if body else header
 
 
 def build_finding_issue_payload(finding: dict[str, Any]) -> tuple[str, str, list[str]]:
@@ -138,7 +102,7 @@ def build_finding_issue_payload(finding: dict[str, Any]) -> tuple[str, str, list
         requires_adr = True
         ceremony = CeremonyLevel.N2
     model_profile, recommended_model = resolve_issue_model(body, ceremony, requires_adr)
-    body = _ensure_issue_metadata_header(body, ceremony, model_profile, recommended_model)
+    body = ensure_issue_metadata_header(body, ceremony, model_profile, recommended_model)
 
     return title, body, labels
 
@@ -177,24 +141,6 @@ def load_and_validate_audit_report(report_path: str | Path) -> dict[str, Any]:
         build_finding_issue_payload(finding)
 
     return data
-
-
-def _parse_created_issue_output(output: str, finding_id: str) -> tuple[int, str]:
-    """Extract `(issue_number, issue_url)` from `gh issue create` stdout."""
-    lines = [line.strip() for line in output.splitlines() if line.strip()]
-    last_line = lines[-1] if lines else output.strip()
-
-    url_match = _ISSUE_URL_NUM_RE.search(output)
-    if url_match:
-        return int(url_match.group(1)), last_line
-
-    fallback_match = _FALLBACK_NUM_RE.search(last_line)
-    if fallback_match:
-        return int(fallback_match.group(1)), last_line
-
-    raise AuditIngestError(
-        f"Could not parse created issue number from gh output for '{finding_id}': {output.strip()}"
-    )
 
 
 def _build_preview_item(finding: dict[str, Any]) -> tuple[AuditIngestItem, list[int]]:
@@ -245,18 +191,19 @@ def _build_preview_item(finding: dict[str, Any]) -> tuple[AuditIngestItem, list[
 
 def _create_github_issue_for_item(repo: str, item: AuditIngestItem) -> tuple[int, str]:
     """Create a GitHub issue via `gh issue create` for an `AuditIngestItem`."""
-    cmd = ["gh", "issue", "create", "--repo", repo, "--title", item.title, "--body", item.body]
-    for label in item.labels:
-        cmd.extend(["--label", label])
-
     try:
-        proc = run_cmd(cmd)
+        return create_github_issue(
+            repo,
+            item.title,
+            item.body,
+            item.labels,
+            item.finding_id,
+            runner=run_cmd,
+        )
     except InspectorError as exc:
         raise AuditIngestError(
             f"Failed to create GitHub issue for finding '{item.finding_id}': {exc}"
         ) from exc
-
-    return _parse_created_issue_output(proc.stdout, item.finding_id)
 
 
 def ingest_audit_report(

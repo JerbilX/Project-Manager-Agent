@@ -96,6 +96,31 @@ class TestBatchSpecValidation(unittest.TestCase):
             with self.assertRaises(BatchCreateError):
                 load_and_validate_batch_spec(self._write_spec(tmp, bad_epic))
 
+    def test_rejects_unknown_root_and_item_properties(self) -> None:
+        base_item = {
+            "key": "T1",
+            "title": "fix(cli): ajuste",
+            "ceremony": "N1",
+            "body": "Cambio puntual.",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            unknown_root = {"epic": "X", "extra_field": True, "issues": [base_item]}
+            with self.assertRaisesRegex(BatchCreateError, "Unknown property 'extra_field'"):
+                load_and_validate_batch_spec(self._write_spec(tmp, unknown_root))
+
+            typo_item = [
+                base_item,
+                {
+                    "key": "T2",
+                    "title": "fix(cli): dependiente",
+                    "ceremony": "N1",
+                    "body": "Otro cambio.",
+                    "depends_on": ["T1"],
+                },
+            ]
+            with self.assertRaisesRegex(BatchCreateError, "Unknown property 'depends_on' in item 'T2'"):
+                load_and_validate_batch_spec(self._write_spec(tmp, typo_item))
+
     def test_top_level_list_supported_and_topological_tie_breaker(self) -> None:
         raw_issues = _sample_batch_spec()["issues"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -327,6 +352,72 @@ class TestBatchCreatorExecution(unittest.TestCase):
             spec_path = self._write_spec(tmp, _sample_batch_spec())
             with self.assertRaisesRegex(BatchCreateError, "Failed to create GitHub issue"):
                 create_batch_from_spec("JerbilX/Repo", spec_path=spec_path, confirm=True)
+
+    @patch("project_manager.batch_creator.run_cmd")
+    def test_confirm_injects_depends_on_despite_prefix_collision_and_fences(
+        self,
+        mock_run: unittest.mock.MagicMock,
+    ) -> None:
+        spec = [
+            {
+                "key": "T1",
+                "title": "fix(core): base issue",
+                "ceremony": "N1",
+                "body": "Tarea raiz.",
+            },
+            {
+                "key": "T2",
+                "title": "fix(core): prefix collision with #41",
+                "ceremony": "N1",
+                "body": "Depends on #41\n\nNo debe omitir #4 por prefijo de #41.",
+                "depends_on_keys": ["T1"],
+            },
+            {
+                "key": "T3",
+                "title": "fix(core): fenced mention of #4",
+                "ceremony": "N1",
+                "body": "Ejemplo:\n```markdown\nDepends on #4\n```\nCuerpo real.",
+                "depends_on_keys": ["T1"],
+            },
+            {
+                "key": "T4",
+                "title": "fix(core): explicit non-fenced #4 already present",
+                "ceremony": "N1",
+                "body": "Depends on #4\n\nYa declarado fuera de fence.",
+                "depends_on_keys": ["T1"],
+            },
+        ]
+        mock_run.side_effect = [
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="https://github.com/JerbilX/Repo/issues/4\n", stderr=""
+            ),
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="https://github.com/JerbilX/Repo/issues/5\n", stderr=""
+            ),
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="https://github.com/JerbilX/Repo/issues/6\n", stderr=""
+            ),
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="https://github.com/JerbilX/Repo/issues/7\n", stderr=""
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = create_batch_from_spec("JerbilX/Repo", self._write_spec(tmp, spec), confirm=True)
+
+        t2_cmd = mock_run.call_args_list[1].args[0]
+        t2_body = t2_cmd[t2_cmd.index("--body") + 1]
+        self.assertTrue(t2_body.startswith("Depends on #4\n\n"))
+        _, _, _, t2_deps = classify_issue(5, report.items[1].title, t2_body, [])
+        self.assertEqual(t2_deps, [4, 41])
+
+        t3_cmd = mock_run.call_args_list[2].args[0]
+        t3_body = t3_cmd[t3_cmd.index("--body") + 1]
+        self.assertTrue(t3_body.startswith("Depends on #4\n\n"))
+
+        t4_cmd = mock_run.call_args_list[3].args[0]
+        t4_body = t4_cmd[t4_cmd.index("--body") + 1]
+        self.assertEqual(t4_body.count("Depends on #4"), 1)
 
 
 if __name__ == "__main__":
