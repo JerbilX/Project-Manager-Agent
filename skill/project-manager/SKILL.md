@@ -49,6 +49,15 @@ PYTHONPATH="$HOME/Proyectos-IA-V3/Project-Manager-Agent/src" python3 -m project_
 ---
 
 ### Fase 2: Ejecución Secuencial con Aislamiento de Contexto y `pm-agent land`
+**Registro de Subagentes Acotados al inicio del lote (`define_subagent`, prohibido `TypeName: "self"`):**
+Antes de procesar la primera Issue, definir los subagentes acotados una sola vez en la sesión (evita pagar el piso de ~18.2K–22.0K tokens/turno de `TypeName: "self"` frente a ~8.0K):
+- **`bounded-implementer`:** `EnableWriteTools: true`, `EnableSubagentTools: false`, `EnableMCPTools: false` por defecto (`EnableMCPTools: true` **únicamente** cuando el repositorio requiera herramientas MCP, como servidores ESO).
+- **`bounded-reviewer`:** `EnableWriteTools: true`, `EnableMCPTools: false`, `EnableSubagentTools: false` para todas las auditorías con `pr-reviewer`.
+
+**Umbral `N1` *inline* vs. Subagente Acotado:**
+- Ejecutar *inline* (sin subagente) **únicamente 1 tarea `N1` trivial de `<= 5–6` turnos**.
+- Lotes de **`2+` tareas `N1`** o tareas de **`>= 5` turnos** deben delegarse siempre en `bounded-implementer`.
+
 Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictamente el parámetro `Model` de `invoke_subagent` según su `model_profile`:
 - `fast` -> **`Model: "flash"` explícito** cuando la sesión coordinadora corre en un modelo superior (`balanced` / `deep`), o `Model: "inherit"` solo si la sesión coordinadora ya corre en *Gemini 4 Hydrogen Medium*.
 - `balanced` -> `Model: "inherit"`.
@@ -61,14 +70,14 @@ Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictame
    ```
    *(Debe retornar exit code `0`: rama `dev`, árbol limpio y sincronizado con `origin/dev`. Si falla, no lanzar subagente: sincronizar `dev` o detener el lote).*
 2. **Implementación Aislada (`invoke_subagent`):**
-   - Invocar `invoke_subagent` (`TypeName: "self"`, `Role: "Issue #<id> Implementer"`, `Model` enrutado según `model_profile`) instruyéndolo a:
+   - Invocar `invoke_subagent` (`TypeName: "bounded-implementer"`, `Role: "Issue #<id> Implementer"`, `Model` enrutado según `model_profile`) instruyéndolo a:
      1. Ejecutar `issue-driven-workflow` (Pasos 1 a 6) en `<repo_or_path>` sobre la rama `<feat|fix>/issue-<id>-<slug>` creada desde `origin/dev`.
      2. Si la Issue acordó un ADR en el Plan de Lote, registrarlo con `adr-manager` en `status: accepted` e incluir `# Ref: docs/adr/NNNN-...` (o equivalente del lenguaje).
      3. Verificar que `tests`, `linter` y `git diff --stat` pasen al 100%, hacer commit atómico, push y abrir el PR hacia `dev` con `Closes #<id>` (sin mergear).
      4. Reportar `<pr_id>`, URL del PR y confirmación de los checks locales (`tests` + `linter` + `git diff --stat`).
 3. **Verificación Pre-Merge (`Fast-Path N1` vs `pr-reviewer` Obligatorio en `N2` / `/goal`):**
    - **Fast-Path `N1`:** Para Issues clasificadas como `N1` dentro de un lote (fuera de ejecuciones `/goal` de alto riesgo), si los checks locales (`tests` + `linter` + `git diff --stat`) pasaron al 100%, **omitir el subagente `pr-reviewer`** y avanzar directo al paso 4 (`pm-agent land`).
-   - **Auditoría Obligatoria (`N2` y `/goal` de alto riesgo):** Invocar `invoke_subagent` (`TypeName: "self"`, `Role: "PR #<pr_id> Staff Reviewer"`, `Model` enrutado según `model_profile` de la Issue) instruyéndolo a ejecutar `pr-reviewer` (`pr-review gather` + rúbrica Staff Engineer + `pr-review publish`) sobre `<pr_id>`.
+   - **Auditoría Obligatoria (`N2` y `/goal` de alto riesgo):** Invocar `invoke_subagent` (`TypeName: "bounded-reviewer"`, `Role: "PR #<pr_id> Staff Reviewer"`, `Model` enrutado según `model_profile` de la Issue) instruyéndolo a ejecutar `pr-reviewer` (`pr-review gather` + rúbrica Staff Engineer + `pr-review publish`) sobre `<pr_id>`.
      - **Si `REQUEST_CHANGES`:** Re-invocar corrección en la misma rama efímera (escalando `fast -> balanced` / `"pro"` si el subagente `fast` rebota y requiere remediación compleja) y re-auditar (máximo **2 ciclos**; si persiste un `BLOCKER` o conflicto con `docs/adr/`, detener el lote y escalar al Arquitecto).
      - **Si `APPROVE`:** Avanzar al paso 4 (`pm-agent land`).
 4. **Integración Atómica y Post-Merge Gate (`pm-agent land`):**
