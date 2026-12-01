@@ -51,6 +51,10 @@ pm-agent batch-summary /ruta/al/repo --issues 4,5,6 --format markdown
 # 6. Modo Post-Auditoría: Previsualizar (--dry-run) o crear (--confirm) lote desde audit_report.json
 pm-agent ingest-audit /ruta/al/repo --report /tmp/audit_report.json --min-priority HIGH
 pm-agent ingest-audit /ruta/al/repo --report /tmp/audit_report.json --min-priority HIGH --confirm
+
+# 7. Modo Épica / Idea: Validar y previsualizar (--dry-run) o materializar (--confirm) DAG desde batch_spec.json
+pm-agent create-batch /ruta/al/repo --spec /tmp/batch_spec.json
+pm-agent create-batch /ruta/al/repo --spec /tmp/batch_spec.json --confirm
 ```
 
 ## Instalación del CLI y Registro Declarativo en Antigravity
@@ -75,7 +79,7 @@ Registrar el directorio `skill/` de forma declarativa en `~/.gemini/config/skill
 
 - **`v0.1.0` — Modo Backlog (Implementado):** Ejecución orquestada de lotes de GitHub Issues abiertas existentes en un repositorio objetivo (por lista de IDs `--issues`, por `--label` o todas las abiertas).
 - **`v0.2.0+` — Modo Post-Auditoría (Implementado):** Ingerir hallazgos priorizados de `codebase-audit` (`audit_report.json`) con `pm-agent ingest-audit`, previsualizar el lote en `--dry-run` (exponiendo `model_profile` y `recommended_model` e inyectando/propagando `**Model:**`), crear las Issues aprobadas con `--confirm` y obtener el `recommended_order` listo para ejecutar la remediación en `dev`.
-- **`v0.2.0+` — Modo Épica / Idea:** Desglosar un requerimiento de alto nivel en múltiples Issues atómicas coherentes (con objetivos técnicos, criterios de aceptación y grafo de dependencias) antes de ejecutar el lote.
+- **`v0.2.0+` — Modo Épica / Idea (Implementado, [`ADR-0002`](docs/adr/0002-contrato-batch-spec-y-materializacion-topologica-create-batch.md)):** Desglosar un requerimiento de alto nivel en un `batch_spec.json` declarativo (`key`, `title` Conventional Commits, `ceremony` `N1`|`N2`, secciones obligatorias `N2` y `depends_on_keys`), validar aciclicidad y previsualizar el orden topológico en `--dry-run` con `pm-agent create-batch`, y materializar el DAG en GitHub con `--confirm` inyectando `Depends on #<id_real>`, `**Ceremony:**` y `**Model:**` listos para `pm-agent inspect` y la Fase 2.
 
 ## Tests
 

@@ -8,9 +8,9 @@ import heapq
 import json
 import re
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from project_manager.models import (
     DEFAULT_RECOMMENDED_MODELS,
@@ -29,9 +29,11 @@ _FILE_PATH_RE = re.compile(
     r"(?:`|\b)((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]+|"
     r"README\.md|CONTRIBUTING\.md|pyproject\.toml|Makefile|Dockerfile)(?:`|\b)"
 )
-_DEPENDS_RE = re.compile(
+DEPENDS_KEYWORD_PATTERN = (
     r"(?:depends?\s+on|depende\s+de|after|requires|requiere|blocked\s+by|bloquead[oa]\s+por)"
-    r"\s+#(\d+)",
+)
+_DEPENDS_RE = re.compile(
+    rf"{DEPENDS_KEYWORD_PATTERN}\s+#(\d+)",
     re.IGNORECASE,
 )
 _ADR_KEYWORDS_RE = re.compile(
@@ -69,7 +71,9 @@ _ANALYSIS_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 _N2_SECTION_RE = re.compile(r"###\s+Objetivos\s+T[eé]cnicos", re.IGNORECASE)
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+_FENCE_RE = FENCE_RE
+_NodeT = TypeVar("_NodeT", int, str)
 _CEREMONY_LINE_RE = re.compile(
     r"^\s*(?:[-*+>]\s+)?(?:\*\*|__|\*|_)?ceremon(?:y|ia)(?:\*\*|__|\*|_)?\s*:"
     r"\s*(?:\*\*|__|\*|_)?\s*[`*_]*(n1|n2)\b[`*_]*(?:[\s(].*)?$",
@@ -195,15 +199,18 @@ def collect_git_workspace_status(local_path: Path, fetch: bool = True) -> GitWor
     )
 
 
-def _iter_non_fenced_lines(text: str) -> Iterator[str]:
+def iter_non_fenced_lines(text: str) -> Iterator[str]:
     """Yield lines from markdown text while skipping fenced code blocks."""
     in_fence = False
     for line in text.splitlines():
-        if _FENCE_RE.match(line):
+        if FENCE_RE.match(line):
             in_fence = not in_fence
             continue
         if not in_fence:
             yield line
+
+
+_iter_non_fenced_lines = iter_non_fenced_lines
 
 
 def parse_ceremony_header(body: str) -> CeremonyLevel | None:
@@ -540,16 +547,16 @@ def detect_file_collisions(issues: list[BatchIssue]) -> dict[str, list[int]]:
     }
 
 
-def _find_dependency_cycles(deps_graph: dict[int, list[int]]) -> list[list[int]]:
+def find_dependency_cycles(deps_graph: Mapping[_NodeT, Sequence[_NodeT]]) -> list[list[_NodeT]]:
     """Detect strongly connected dependency cycles using Tarjan's algorithm."""
     index = 0
-    indices: dict[int, int] = {}
-    lowlink: dict[int, int] = {}
-    on_stack: set[int] = set()
-    stack: list[int] = []
-    cycles: list[list[int]] = []
+    indices: dict[_NodeT, int] = {}
+    lowlink: dict[_NodeT, int] = {}
+    on_stack: set[_NodeT] = set()
+    stack: list[_NodeT] = []
+    cycles: list[list[_NodeT]] = []
 
-    def strongconnect(node: int) -> None:
+    def strongconnect(node: _NodeT) -> None:
         nonlocal index
         indices[node] = index
         lowlink[node] = index
@@ -557,7 +564,7 @@ def _find_dependency_cycles(deps_graph: dict[int, list[int]]) -> list[list[int]]
         stack.append(node)
         on_stack.add(node)
 
-        for dep in deps_graph.get(node, []):
+        for dep in deps_graph.get(node, ()):
             if dep not in indices:
                 strongconnect(dep)
                 lowlink[node] = min(lowlink[node], lowlink[dep])
@@ -565,14 +572,14 @@ def _find_dependency_cycles(deps_graph: dict[int, list[int]]) -> list[list[int]]
                 lowlink[node] = min(lowlink[node], indices[dep])
 
         if lowlink[node] == indices[node]:
-            scc: list[int] = []
+            scc: list[_NodeT] = []
             while True:
                 member = stack.pop()
                 on_stack.remove(member)
                 scc.append(member)
                 if member == node:
                     break
-            if len(scc) > 1 or (len(scc) == 1 and scc[0] in deps_graph.get(scc[0], [])):
+            if len(scc) > 1 or (len(scc) == 1 and scc[0] in deps_graph.get(scc[0], ())):
                 cycles.append(sorted(scc))
 
     for node in sorted(deps_graph):
@@ -581,6 +588,9 @@ def _find_dependency_cycles(deps_graph: dict[int, list[int]]) -> list[list[int]]
 
     cycles.sort(key=lambda cycle: cycle[0])
     return cycles
+
+
+_find_dependency_cycles = find_dependency_cycles
 
 
 def plan_batch_execution(issues: list[BatchIssue]) -> BatchExecutionPlan:

@@ -1,4 +1,5 @@
 # Ref: docs/adr/0001-arquitectura-orquestador-lotes-mas-cli-determinista.md
+# Ref: docs/adr/0002-contrato-batch-spec-y-materializacion-topologica-create-batch.md
 """CLI entrypoint for Project-Manager-Agent (`pm-agent`)."""
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from project_manager.audit_ingestor import AuditIngestError, ingest_audit_report
+from project_manager.batch_creator import BatchCreateError, create_batch_from_spec
 from project_manager.gates import (
     GateError,
     build_batch_summary,
@@ -91,6 +93,27 @@ def _register_ingest_audit_subparser(subparsers: Any) -> None:
     audit_p.add_argument("--out", help="Optional output file path (defaults to stdout).")
 
 
+def _register_create_batch_subparser(subparsers: Any) -> None:
+    batch_p = subparsers.add_parser(
+        "create-batch",
+        help="Validate an Epic batch_spec.json and preview or materialize GitHub Issues in topological order.",
+    )
+    batch_p.add_argument("repo_or_path", nargs="?", default=".", help="Owner/repo slug or local path.")
+    batch_p.add_argument("--spec", required=True, help="Path to declarative batch_spec.json.")
+    mode_group = batch_p.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate spec and output topological preview without creating GitHub Issues (default).",
+    )
+    mode_group.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Create GitHub Issues in topological order via `gh issue create`.",
+    )
+    batch_p.add_argument("--out", help="Optional output file path (defaults to stdout).")
+
+
 def _register_land_subparser(subparsers: Any) -> None:
     land_p = subparsers.add_parser(
         "land",
@@ -118,6 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     _register_gate_subparser(subparsers)
     _register_batch_summary_subparser(subparsers)
     _register_ingest_audit_subparser(subparsers)
+    _register_create_batch_subparser(subparsers)
     _register_land_subparser(subparsers)
     return parser
 
@@ -132,84 +156,104 @@ def _write_or_print(content: str, out_path: str | None) -> None:
         print(content)
 
 
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    issue_numbers = parse_issue_list_arg(args.issues)
+    bundle = inspect_batch(
+        args.repo_or_path,
+        issue_numbers=issue_numbers or None,
+        label=args.label,
+        limit=args.limit,
+        fetch=not args.no_fetch,
+        compact=args.compact,
+    )
+    _write_or_print(json.dumps(bundle.to_dict(), indent=2, ensure_ascii=False), args.out)
+    return 0
+
+
+def _cmd_gate(args: argparse.Namespace) -> int:
+    fetch = not args.no_fetch
+    if args.stage == GateStage.PRE_TASK.value:
+        result = run_pre_task_gate(args.repo_or_path, fetch=fetch)
+    else:
+        if args.issue is None or args.pr is None:
+            raise GateError("--stage post-merge requires both --issue <id> and --pr <pr_id>.")
+        result = run_post_merge_gate(
+            args.repo_or_path,
+            issue_number=args.issue,
+            pr_number=args.pr,
+            fetch=fetch,
+        )
+    _write_or_print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False), args.out)
+    return 0 if result.passed else 1
+
+
+def _cmd_batch_summary(args: argparse.Namespace) -> int:
+    issue_numbers = parse_issue_list_arg(args.issues)
+    report = build_batch_summary(
+        args.repo_or_path,
+        issue_numbers=issue_numbers,
+        fetch=not args.no_fetch,
+    )
+    output = (
+        report.markdown_summary
+        if args.format == "markdown"
+        else json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
+    )
+    _write_or_print(output, args.out)
+    return 0
+
+
+def _cmd_ingest_audit(args: argparse.Namespace) -> int:
+    audit_report = ingest_audit_report(
+        args.repo_or_path,
+        report_path=args.report,
+        min_priority=args.min_priority,
+        confirm=args.confirm,
+    )
+    _write_or_print(json.dumps(audit_report.to_dict(), indent=2, ensure_ascii=False), args.out)
+    return 0
+
+
+def _cmd_create_batch(args: argparse.Namespace) -> int:
+    batch_report = create_batch_from_spec(
+        args.repo_or_path,
+        spec_path=args.spec,
+        confirm=bool(args.confirm),
+    )
+    _write_or_print(json.dumps(batch_report.to_dict(), indent=2, ensure_ascii=False), args.out)
+    return 0
+
+
+def _cmd_land(args: argparse.Namespace) -> int:
+    result = land_pr(
+        args.repo_or_path,
+        issue_number=args.issue,
+        pr_number=args.pr,
+        fetch=not args.no_fetch,
+    )
+    _write_or_print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False), args.out)
+    return 0 if result.passed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entrypoint."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    handlers = {
+        "inspect": _cmd_inspect,
+        "gate": _cmd_gate,
+        "batch-summary": _cmd_batch_summary,
+        "ingest-audit": _cmd_ingest_audit,
+        "create-batch": _cmd_create_batch,
+        "land": _cmd_land,
+    }
 
     try:
-        if args.command == "inspect":
-            issue_numbers = parse_issue_list_arg(args.issues)
-            bundle = inspect_batch(
-                args.repo_or_path,
-                issue_numbers=issue_numbers or None,
-                label=args.label,
-                limit=args.limit,
-                fetch=not args.no_fetch,
-                compact=args.compact,
-            )
-            payload = json.dumps(bundle.to_dict(), indent=2, ensure_ascii=False)
-            _write_or_print(payload, args.out)
-            return 0
-
-        if args.command == "gate":
-            fetch = not args.no_fetch
-            if args.stage == GateStage.PRE_TASK.value:
-                result = run_pre_task_gate(args.repo_or_path, fetch=fetch)
-            else:
-                if args.issue is None or args.pr is None:
-                    raise GateError("--stage post-merge requires both --issue <id> and --pr <pr_id>.")
-                result = run_post_merge_gate(
-                    args.repo_or_path,
-                    issue_number=args.issue,
-                    pr_number=args.pr,
-                    fetch=fetch,
-                )
-            payload = json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
-            _write_or_print(payload, args.out)
-            return 0 if result.passed else 1
-
-        if args.command == "batch-summary":
-            issue_numbers = parse_issue_list_arg(args.issues)
-            report = build_batch_summary(
-                args.repo_or_path,
-                issue_numbers=issue_numbers,
-                fetch=not args.no_fetch,
-            )
-            if args.format == "markdown":
-                output = report.markdown_summary
-            else:
-                output = json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
-            _write_or_print(output, args.out)
-            return 0
-
-        if args.command == "ingest-audit":
-            audit_report = ingest_audit_report(
-                args.repo_or_path,
-                report_path=args.report,
-                min_priority=args.min_priority,
-                confirm=args.confirm,
-            )
-            payload = json.dumps(audit_report.to_dict(), indent=2, ensure_ascii=False)
-            _write_or_print(payload, args.out)
-            return 0
-
-        if args.command == "land":
-            result = land_pr(
-                args.repo_or_path,
-                issue_number=args.issue,
-                pr_number=args.pr,
-                fetch=not args.no_fetch,
-            )
-            payload = json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
-            _write_or_print(payload, args.out)
-            return 0 if result.passed else 1
-
-    except (InspectorError, GateError, AuditIngestError, OSError) as exc:
+        handler = handlers.get(args.command)
+        return handler(args) if handler else 1
+    except (InspectorError, GateError, AuditIngestError, BatchCreateError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-
-    return 1
 
 
 if __name__ == "__main__":

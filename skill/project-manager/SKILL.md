@@ -103,6 +103,24 @@ Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictame
    - **Nunca promover `dev -> main` automáticamente.**
 
 ---
+## Modo Épica / Idea (`pm-agent create-batch`)
+
+Cuando el Arquitecto plantee un requerimiento de alto nivel (épica o idea nueva) para desglosarlo en múltiples GitHub Issues atómicas coherentes antes de ejecutar (ver `ADR-0002`):
+
+1. **Especificación Declarativa y Previsualización Topológica (`--dry-run` por defecto):**
+   Inspeccionar el repositorio (`pm-agent inspect <repo_or_path> --compact`), escribir `/tmp/batch_spec.json` (`{"epic": "...", "issues": [...]}` donde cada ítem define `key`, `title` en Conventional Commits, `ceremony` `"N1"`|`"N2"`, `body` con `### Contexto / Problema`, `### Objetivos Técnicos` y `### Criterios de Aceptación` en `N2`, `labels` y `depends_on_keys`) y validar el DAG sin crear tickets:
+   ```bash
+   pm-agent create-batch <repo_or_path> --spec /tmp/batch_spec.json --out /tmp/pm_epic_preview.json
+   ```
+   Presentar al Arquitecto una **única revisión ejecutiva** (*Front-Loading Executive Decisions*): tareas propuestas en `topological_order`, `ceremony`, `model_profile` / `recommended_model`, `file_collision_keys` y cualquier decisión de diseño/ADR pendiente (`adr_review_keys`).
+2. **Materialización Topológica con `--confirm` y Ejecución:**
+   Solo tras aprobación explícita del Arquitecto, crear las Issues en orden topológico en GitHub (inyectando automáticamente `Depends on #<id_real>`, `**Ceremony:**` y `**Model:**` para que `pm-agent inspect` reconstruya el grafo sin estado local):
+   ```bash
+   pm-agent create-batch <repo_or_path> --spec /tmp/batch_spec.json --confirm --out /tmp/pm_epic_created.json
+   ```
+   Limpiar `/tmp/batch_spec.json`, `/tmp/pm_epic_preview.json` y `/tmp/pm_epic_created.json`. Si el Arquitecto ordenó ejecutar el lote, continuar con la **Fase 2** y **Fase 3** siguiendo `recommended_order`.
+
+---
 
 ## Modo Post-Auditoría (`pm-agent ingest-audit`)
 
