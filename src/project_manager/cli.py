@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from project_manager.audit_ingestor import AuditIngestError, ingest_audit_report
 from project_manager.gates import (
@@ -20,14 +21,7 @@ from project_manager.inspector import InspectorError, inspect_batch, parse_issue
 from project_manager.models import AuditPriority, GateStage
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the argument parser for `pm-agent`."""
-    parser = argparse.ArgumentParser(
-        prog="pm-agent",
-        description="Deterministic batch issue orchestrator CLI for issue-driven workflows.",
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
+def _register_inspect_subparser(subparsers: Any) -> None:
     inspect_p = subparsers.add_parser("inspect", help="Collect Git, issues, PRs, and governance JSON.")
     inspect_p.add_argument("repo_or_path", nargs="?", default=".", help="Owner/repo slug or local path.")
     inspect_p.add_argument("--issues", help="Comma-separated issue IDs (e.g. '4,5,6').")
@@ -41,6 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     inspect_p.add_argument("--out", help="Optional output file path (defaults to stdout).")
 
+
+def _register_gate_subparser(subparsers: Any) -> None:
     gate_p = subparsers.add_parser("gate", help="Verify pre-task or post-merge workspace invariants.")
     gate_p.add_argument("repo_or_path", nargs="?", default=".", help="Local repository path.")
     gate_p.add_argument(
@@ -54,6 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
     gate_p.add_argument("--no-fetch", action="store_true", help="Skip `git fetch --prune origin`.")
     gate_p.add_argument("--out", help="Optional output file path (defaults to stdout).")
 
+
+def _register_batch_summary_subparser(subparsers: Any) -> None:
     summary_p = subparsers.add_parser("batch-summary", help="Generate consolidated batch completion report.")
     summary_p.add_argument("repo_or_path", nargs="?", default=".", help="Owner/repo slug or local path.")
     summary_p.add_argument("--issues", required=True, help="Comma-separated issue IDs (e.g. '4,5,6').")
@@ -66,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     summary_p.add_argument("--no-fetch", action="store_true", help="Skip `git fetch --prune origin`.")
     summary_p.add_argument("--out", help="Optional output file path (defaults to stdout).")
 
+
+def _register_ingest_audit_subparser(subparsers: Any) -> None:
     audit_p = subparsers.add_parser(
         "ingest-audit",
         help="Preview or create GitHub Issues from a codebase-auditor audit_report.json.",
@@ -90,6 +90,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit_p.add_argument("--out", help="Optional output file path (defaults to stdout).")
 
+
+def _register_land_subparser(subparsers: Any) -> None:
     land_p = subparsers.add_parser(
         "land",
         help="Squash-merge an approved PR, close issue, sync `dev`, and run post-merge gate.",
@@ -104,6 +106,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     land_p.add_argument("--out", help="Optional output file path (defaults to stdout).")
 
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the argument parser for `pm-agent`."""
+    parser = argparse.ArgumentParser(
+        prog="pm-agent",
+        description="Deterministic batch issue orchestrator CLI for issue-driven workflows.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    _register_inspect_subparser(subparsers)
+    _register_gate_subparser(subparsers)
+    _register_batch_summary_subparser(subparsers)
+    _register_ingest_audit_subparser(subparsers)
+    _register_land_subparser(subparsers)
     return parser
 
 
