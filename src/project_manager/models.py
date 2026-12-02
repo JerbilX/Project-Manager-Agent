@@ -1,4 +1,5 @@
 # Ref: docs/adr/0001-arquitectura-orquestador-lotes-mas-cli-determinista.md
+# Ref: docs/adr/0002-contrato-batch-spec-y-materializacion-topologica-create-batch.md
 """Domain models for Project-Manager-Agent."""
 
 from __future__ import annotations
@@ -134,6 +135,25 @@ class GateCheckResult:
 
 
 @dataclass(slots=True)
+class LandResult:
+    """Result of deterministic post-approval PR landing and post-merge verification."""
+
+    repo: str
+    local_path: str
+    issue_number: int
+    pr_number: int
+    passed: bool
+    steps: dict[str, bool] = field(default_factory=dict)
+    deleted_local_branch: str | None = None
+    post_merge_gate: GateCheckResult | None = None
+    errors: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize land result to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+@dataclass(slots=True)
 class BatchSummaryItem:
     """Final execution status for a single issue in a batch."""
 
@@ -209,4 +229,49 @@ class AuditIngestReport:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize audit ingestion report to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class BatchCreateItem:
+    """Validated preview or materialized GitHub Issue from a `batch_spec.json` item."""
+
+    key: str
+    title: str
+    ceremony: CeremonyLevel
+    body: str
+    rendered_body: str
+    labels: list[str] = field(default_factory=list)
+    depends_on_keys: list[str] = field(default_factory=list)
+    depends_on_issues: list[int] = field(default_factory=list)
+    requires_adr_review: bool = False
+    model_profile: ModelProfile = ModelProfile.FAST
+    recommended_model: str = DEFAULT_RECOMMENDED_MODELS[ModelProfile.FAST]
+    referenced_files: list[str] = field(default_factory=list)
+    status: str = "dry-run"
+    issue_number: int | None = None
+    issue_url: str = ""
+
+
+@dataclass(slots=True)
+class BatchCreateReport:
+    """Result of validating or materializing an Epic `batch_spec.json` in topological order."""
+
+    repo: str
+    spec_path: str
+    dry_run: bool
+    epic: str = ""
+    total_issues: int = 0
+    topological_order: list[str] = field(default_factory=list)
+    adr_review_keys: list[str] = field(default_factory=list)
+    file_collision_keys: dict[str, list[str]] = field(default_factory=dict)
+    items: list[BatchCreateItem] = field(default_factory=list)
+    key_to_issue_number: dict[str, int] = field(default_factory=dict)
+    created_issue_numbers: list[int] = field(default_factory=list)
+    recommended_order: list[int] = field(default_factory=list)
+    adr_review_issues: list[int] = field(default_factory=list)
+    file_collisions: dict[str, list[int]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize batch creation report to a JSON-compatible dictionary."""
         return asdict(self)

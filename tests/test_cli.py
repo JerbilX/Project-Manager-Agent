@@ -12,10 +12,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from project_manager.audit_ingestor import AuditIngestError
+from project_manager.batch_creator import BatchCreateError
 from project_manager.cli import main
 from project_manager.models import (
     AuditIngestItem,
     AuditIngestReport,
+    BatchCreateItem,
+    BatchCreateReport,
     BatchInspectionBundle,
     BatchSummaryItem,
     BatchSummaryReport,
@@ -23,6 +26,7 @@ from project_manager.models import (
     GateCheckResult,
     GateStage,
     GitWorkspaceStatus,
+    LandResult,
     ModelProfile,
 )
 
@@ -39,8 +43,16 @@ class TestCLI(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "inspect.json"
-            code = main(["inspect", "/tmp/repo", "--issues", "1,2", "--no-fetch", "--out", str(out_file)])
+            code = main(["inspect", "/tmp/repo", "--issues", "1,2", "--no-fetch", "--compact", "--out", str(out_file)])
             self.assertEqual(code, 0)
+            mock_inspect.assert_called_once_with(
+                "/tmp/repo",
+                issue_numbers=[1, 2],
+                label=None,
+                limit=30,
+                fetch=False,
+                compact=True,
+            )
             payload = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(payload["repo"], "JerbilX/Project-Manager-Agent")
 
@@ -179,6 +191,100 @@ class TestCLI(unittest.TestCase):
             )
         self.assertEqual(err_code, 1)
         self.assertIn("Invalid audit report", err_buf.getvalue())
+
+    @patch("project_manager.cli.land_pr")
+    def test_cli_land_exit_codes_and_json(self, mock_land: unittest.mock.MagicMock) -> None:
+        mock_land.return_value = LandResult(
+            repo="JerbilX/Repo",
+            local_path="/tmp/repo",
+            issue_number=17,
+            pr_number=25,
+            passed=True,
+            steps={"pr_merged": True, "post_merge_verified": True},
+            deleted_local_branch="feat/issue-17-land",
+        )
+        out_buf = io.StringIO()
+        with redirect_stdout(out_buf):
+            code = main(["land", "/tmp/repo", "--issue", "17", "--pr", "25", "--no-fetch"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out_buf.getvalue())
+        self.assertTrue(payload["passed"])
+        self.assertEqual(payload["deleted_local_branch"], "feat/issue-17-land")
+
+        mock_land.return_value = LandResult(
+            repo="JerbilX/Repo",
+            local_path="/tmp/repo",
+            issue_number=17,
+            pr_number=25,
+            passed=False,
+            steps={"pr_merged": False},
+            errors=["Step 'pr_merged' failed"],
+        )
+        fail_buf = io.StringIO()
+        with redirect_stdout(fail_buf):
+            fail_code = main(["land", "/tmp/repo", "--issue", "17", "--pr", "25"])
+        self.assertEqual(fail_code, 1)
+        fail_payload = json.loads(fail_buf.getvalue())
+        self.assertFalse(fail_payload["passed"])
+
+    @patch("project_manager.cli.create_batch_from_spec")
+    def test_cli_create_batch_dry_run_confirm_and_error(
+        self,
+        mock_create_batch: unittest.mock.MagicMock,
+    ) -> None:
+        mock_create_batch.return_value = BatchCreateReport(
+            repo="JerbilX/Repo",
+            spec_path="/tmp/batch_spec.json",
+            dry_run=True,
+            epic="Epic X",
+            total_issues=1,
+            topological_order=["T1"],
+            items=[
+                BatchCreateItem(
+                    key="T1",
+                    title="feat(epic): base",
+                    ceremony=CeremonyLevel.N2,
+                    body="body",
+                    rendered_body="rendered",
+                )
+            ],
+        )
+        out_buf = io.StringIO()
+        with redirect_stdout(out_buf):
+            code = main(["create-batch", "JerbilX/Repo", "--spec", "/tmp/batch_spec.json"])
+        self.assertEqual(code, 0)
+        mock_create_batch.assert_called_once_with(
+            "JerbilX/Repo",
+            spec_path="/tmp/batch_spec.json",
+            confirm=False,
+        )
+        payload = json.loads(out_buf.getvalue())
+        self.assertTrue(payload["dry_run"])
+        self.assertEqual(payload["topological_order"], ["T1"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "created.json"
+            code_confirm = main(
+                [
+                    "create-batch",
+                    "JerbilX/Repo",
+                    "--spec",
+                    "/tmp/batch_spec.json",
+                    "--confirm",
+                    "--out",
+                    str(out_file),
+                ]
+            )
+            self.assertEqual(code_confirm, 0)
+            self.assertTrue(out_file.is_file())
+        self.assertEqual(mock_create_batch.call_args.kwargs["confirm"], True)
+
+        mock_create_batch.side_effect = BatchCreateError("Dependency cycle detected")
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            err_code = main(["create-batch", "JerbilX/Repo", "--spec", "/tmp/bad_spec.json", "--dry-run"])
+        self.assertEqual(err_code, 1)
+        self.assertIn("Dependency cycle detected", err_buf.getvalue())
 
 
 if __name__ == "__main__":
