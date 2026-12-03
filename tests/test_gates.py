@@ -197,6 +197,14 @@ class TestGates(unittest.TestCase):
         mock_run.side_effect = [
             _proc(json.dumps({"headRefName": "feat/issue-17-land"})),  # gh pr view
             _proc("feat/issue-17-land\n"),  # git rev-parse HEAD
+            _proc(
+                json.dumps(
+                    [
+                        {"name": "test", "state": "SUCCESS", "bucket": "pass"},
+                        {"name": "optional", "state": "SKIPPED", "bucket": "skipping"},
+                    ]
+                )
+            ),  # gh pr checks
             _proc(""),  # gh pr merge
             _proc(""),  # gh issue close
             _proc(""),  # git switch dev
@@ -213,6 +221,7 @@ class TestGates(unittest.TestCase):
         res = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False)
         self.assertTrue(res.passed)
         self.assertEqual(res.deleted_local_branch, "feat/issue-17-land")
+        self.assertTrue(res.steps["ci_checks_passed"])
         self.assertTrue(res.steps["pr_merged"])
         self.assertTrue(res.steps["issue_closed"])
         self.assertTrue(res.steps["switched_to_dev"])
@@ -220,6 +229,74 @@ class TestGates(unittest.TestCase):
         self.assertTrue(res.steps["cleaned_local_branch"])
         self.assertTrue(res.steps["post_merge_verified"])
         self.assertEqual(res.errors, [])
+
+    @patch("project_manager.gates.run_post_merge_gate")
+    @patch("project_manager.gates.run_cmd")
+    @patch("project_manager.gates.resolve_repo")
+    def test_land_pr_empty_ci_checks_allows_merge(
+        self,
+        mock_resolve: unittest.mock.MagicMock,
+        mock_run: unittest.mock.MagicMock,
+        mock_post_merge: unittest.mock.MagicMock,
+    ) -> None:
+        mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
+        mock_run.side_effect = [
+            _proc(json.dumps({"headRefName": "feat/issue-17-land"})),
+            _proc("dev\n"),
+            _proc("[]"),  # gh pr checks: no checks configured
+            _proc(""),  # gh pr merge
+            _proc(""),  # gh issue close
+            _proc(""),  # git switch dev
+            _proc(""),  # git pull --prune --ff-only
+            _proc("", returncode=1),  # git show-ref (already deleted)
+        ]
+        mock_post_merge.return_value = GateCheckResult(
+            repo="JerbilX/Repo",
+            stage=GateStage.POST_MERGE,
+            passed=True,
+            checks={"on_dev_branch": True, "issue_closed": True, "pr_merged_to_dev": True},
+        )
+        res = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False)
+        self.assertTrue(res.passed)
+        self.assertTrue(res.steps["ci_checks_passed"])
+        self.assertTrue(res.steps["pr_merged"])
+
+    @patch("project_manager.gates.run_post_merge_gate")
+    @patch("project_manager.gates.run_cmd")
+    @patch("project_manager.gates.resolve_repo")
+    def test_land_pr_aborts_on_failing_or_pending_ci_checks(
+        self,
+        mock_resolve: unittest.mock.MagicMock,
+        mock_run: unittest.mock.MagicMock,
+        mock_post_merge: unittest.mock.MagicMock,
+    ) -> None:
+        mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
+
+        for bucket, state in [("fail", "FAILURE"), ("pending", "IN_PROGRESS")]:
+            mock_run.reset_mock()
+            mock_post_merge.reset_mock()
+            mock_run.side_effect = [
+                _proc(json.dumps({"headRefName": "feat/issue-17-land"})),
+                _proc("feat/issue-17-land\n"),
+                _proc(
+                    json.dumps(
+                        [
+                            {"name": "lint", "state": "SUCCESS", "bucket": "pass"},
+                            {"name": "unit-tests", "state": state, "bucket": bucket},
+                        ]
+                    ),
+                    returncode=1 if bucket == "fail" else 8,
+                ),
+            ]
+            res = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False)
+            self.assertFalse(res.passed)
+            self.assertFalse(res.steps["ci_checks_passed"])
+            self.assertNotIn("pr_merged", res.steps)
+            self.assertIn("unit-tests", res.errors[0])
+            self.assertIn(f"bucket={bucket}", res.errors[0])
+            called_cmds = [call.args[0] for call in mock_run.call_args_list]
+            self.assertFalse(any(cmd[:3] == ["gh", "pr", "merge"] for cmd in called_cmds))
+            mock_post_merge.assert_not_called()
 
     @patch("project_manager.gates.run_post_merge_gate")
     @patch("project_manager.gates.run_cmd")
@@ -238,6 +315,18 @@ class TestGates(unittest.TestCase):
         mock_run.side_effect = [
             _proc(json.dumps({"headRefName": "feat/issue-17-land"})),
             _proc("feat/issue-17-land\n"),
+            _proc("", returncode=1, stderr="gh pr checks failed"),
+        ]
+        checks_err = land_pr("/tmp/repo", issue_number=17, pr_number=25)
+        self.assertFalse(checks_err.passed)
+        self.assertFalse(checks_err.steps["ci_checks_passed"])
+        self.assertIn("gh pr checks failed", checks_err.errors[0])
+        mock_post_merge.assert_not_called()
+
+        mock_run.side_effect = [
+            _proc(json.dumps({"headRefName": "feat/issue-17-land"})),
+            _proc("feat/issue-17-land\n"),
+            _proc("[]"),  # gh pr checks
             _proc("", returncode=1, stderr="PR not mergeable"),
         ]
         merge_fail = land_pr("/tmp/repo", issue_number=17, pr_number=25)
@@ -249,6 +338,7 @@ class TestGates(unittest.TestCase):
         mock_run.side_effect = [
             _proc(json.dumps({"headRefName": "feat/issue-17-land"})),
             _proc("dev\n"),
+            _proc("[]"),  # gh pr checks
             _proc(""),  # gh pr merge
             _proc(""),  # gh issue close
             _proc(""),  # git switch dev
