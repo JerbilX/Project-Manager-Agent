@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from project_manager.inspector import (
@@ -403,6 +404,26 @@ def _cleanup_local_branch(
     return None
 
 
+def _handle_empty_pr_checks(
+    pr_number: int,
+    local_path: Any,
+    cmd: list[str],
+    steps: dict[str, bool],
+    errors: list[str],
+) -> bool:
+    check_workflow = Path(local_path) / ".github" / "workflows" / "check.yml"
+    if check_workflow.is_file():
+        steps["ci_checks_passed"] = False
+        errors.append(
+            f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): "
+            f"PR #{pr_number} returned no CI checks, but {check_workflow} exists. "
+            "Wait for GitHub Actions to register the check run and retry."
+        )
+        return False
+    steps["ci_checks_passed"] = True
+    return True
+
+
 def _verify_pr_checks(
     repo: str,
     pr_number: int,
@@ -421,8 +442,7 @@ def _verify_pr_checks(
             steps["ci_checks_passed"] = False
             errors.append(f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): {detail}")
             return False
-        steps["ci_checks_passed"] = True
-        return True
+        return _handle_empty_pr_checks(pr_number, local_path, cmd, steps, errors)
 
     try:
         checks_data = json.loads(raw)
@@ -439,8 +459,7 @@ def _verify_pr_checks(
         return False
 
     if not checks_data:
-        steps["ci_checks_passed"] = True
-        return True
+        return _handle_empty_pr_checks(pr_number, local_path, cmd, steps, errors)
 
     failing: list[str] = []
     for item in checks_data:
