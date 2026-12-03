@@ -403,13 +403,75 @@ def _cleanup_local_branch(
     return None
 
 
+def _verify_pr_checks(
+    repo: str,
+    pr_number: int,
+    local_path: Any,
+    steps: dict[str, bool],
+    errors: list[str],
+) -> bool:
+    """Verify that all reported PR checks are in `pass` or `skipping` bucket before merging."""
+    cmd = ["gh", "pr", "checks", str(pr_number), "--repo", repo, "--json", "name,state,bucket"]
+    res = run_cmd(cmd, cwd=local_path, check=False)
+    raw = res.stdout.strip()
+
+    if not raw:
+        if res.returncode != 0:
+            detail = res.stderr.strip() or f"exit code {res.returncode}"
+            steps["ci_checks_passed"] = False
+            errors.append(f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): {detail}")
+            return False
+        steps["ci_checks_passed"] = True
+        return True
+
+    try:
+        checks_data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        steps["ci_checks_passed"] = False
+        errors.append(f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): invalid JSON ({exc}).")
+        return False
+
+    if not isinstance(checks_data, list):
+        steps["ci_checks_passed"] = False
+        errors.append(
+            f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): expected JSON list, got {type(checks_data).__name__}."
+        )
+        return False
+
+    if not checks_data:
+        steps["ci_checks_passed"] = True
+        return True
+
+    failing: list[str] = []
+    for item in checks_data:
+        if not isinstance(item, dict):
+            steps["ci_checks_passed"] = False
+            errors.append(
+                f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): invalid check entry {item!r}."
+            )
+            return False
+        bucket = str(item.get("bucket") or "").strip().lower()
+        if bucket not in {"pass", "skipping"}:
+            name = str(item.get("name") or "<unnamed>")
+            state = str(item.get("state") or "UNKNOWN")
+            failing.append(f"{name} (bucket={bucket or 'unknown'}, state={state})")
+
+    if failing:
+        steps["ci_checks_passed"] = False
+        errors.append(f"PR #{pr_number} has non-passing CI checks: {', '.join(failing)}.")
+        return False
+
+    steps["ci_checks_passed"] = True
+    return True
+
+
 def land_pr(
     repo_or_path: str,
     issue_number: int,
     pr_number: int,
     fetch: bool = False,
 ) -> LandResult:
-    """Squash-merge PR, close issue, sync local `dev`, clean ephemeral branch, and verify post-merge."""
+    """Verify CI checks, squash-merge PR, close issue, sync local `dev`, clean branch, and verify."""
     try:
         repo, local_path = resolve_repo(repo_or_path)
     except InspectorError as exc:
@@ -421,6 +483,9 @@ def land_pr(
     steps: dict[str, bool] = {}
     errors: list[str] = []
     ephemeral_branch = _resolve_ephemeral_branch(repo, pr_number, local_path)
+
+    if not _verify_pr_checks(repo, pr_number, local_path, steps, errors):
+        return _failed_land_result(repo, local_path, issue_number, pr_number, steps, errors)
 
     if not _run_land_step(
         ["gh", "pr", "merge", str(pr_number), "--repo", repo, "--squash", "--delete-branch"],
