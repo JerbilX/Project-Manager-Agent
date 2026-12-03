@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -233,33 +234,69 @@ class TestGates(unittest.TestCase):
     @patch("project_manager.gates.run_post_merge_gate")
     @patch("project_manager.gates.run_cmd")
     @patch("project_manager.gates.resolve_repo")
-    def test_land_pr_empty_ci_checks_allows_merge(
+    def test_land_pr_empty_ci_checks_allows_merge_without_check_workflow(
         self,
         mock_resolve: unittest.mock.MagicMock,
         mock_run: unittest.mock.MagicMock,
         mock_post_merge: unittest.mock.MagicMock,
     ) -> None:
-        mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
-        mock_run.side_effect = [
-            _proc(json.dumps({"headRefName": "feat/issue-17-land"})),
-            _proc("dev\n"),
-            _proc("[]"),  # gh pr checks: no checks configured
-            _proc(""),  # gh pr merge
-            _proc(""),  # gh issue close
-            _proc(""),  # git switch dev
-            _proc(""),  # git pull --prune --ff-only
-            _proc("", returncode=1),  # git show-ref (already deleted)
-        ]
-        mock_post_merge.return_value = GateCheckResult(
-            repo="JerbilX/Repo",
-            stage=GateStage.POST_MERGE,
-            passed=True,
-            checks={"on_dev_branch": True, "issue_closed": True, "pr_merged_to_dev": True},
-        )
-        res = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False)
-        self.assertTrue(res.passed)
-        self.assertTrue(res.steps["ci_checks_passed"])
-        self.assertTrue(res.steps["pr_merged"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mock_resolve.return_value = ("JerbilX/Repo", Path(tmpdir))
+            for raw_output in ("[]", ""):
+                mock_run.reset_mock()
+                mock_post_merge.reset_mock()
+                mock_run.side_effect = [
+                    _proc(json.dumps({"headRefName": "feat/issue-17-land"})),
+                    _proc("dev\n"),
+                    _proc(raw_output),  # gh pr checks: no checks configured
+                    _proc(""),  # gh pr merge
+                    _proc(""),  # gh issue close
+                    _proc(""),  # git switch dev
+                    _proc(""),  # git pull --prune --ff-only
+                    _proc("", returncode=1),  # git show-ref (already deleted)
+                ]
+                mock_post_merge.return_value = GateCheckResult(
+                    repo="JerbilX/Repo",
+                    stage=GateStage.POST_MERGE,
+                    passed=True,
+                    checks={"on_dev_branch": True, "issue_closed": True, "pr_merged_to_dev": True},
+                )
+                res = land_pr(tmpdir, issue_number=17, pr_number=25, fetch=False)
+                self.assertTrue(res.passed)
+                self.assertTrue(res.steps["ci_checks_passed"])
+                self.assertTrue(res.steps["pr_merged"])
+
+    @patch("project_manager.gates.run_post_merge_gate")
+    @patch("project_manager.gates.run_cmd")
+    @patch("project_manager.gates.resolve_repo")
+    def test_land_pr_empty_ci_checks_fails_loud_when_check_workflow_exists(
+        self,
+        mock_resolve: unittest.mock.MagicMock,
+        mock_run: unittest.mock.MagicMock,
+        mock_post_merge: unittest.mock.MagicMock,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workflow = Path(tmpdir) / ".github" / "workflows" / "check.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text("name: check\n", encoding="utf-8")
+            mock_resolve.return_value = ("JerbilX/Repo", Path(tmpdir))
+
+            for raw_output in ("[]", ""):
+                mock_run.reset_mock()
+                mock_post_merge.reset_mock()
+                mock_run.side_effect = [
+                    _proc(json.dumps({"headRefName": "feat/issue-17-land"})),
+                    _proc("dev\n"),
+                    _proc(raw_output),
+                ]
+                res = land_pr(tmpdir, issue_number=17, pr_number=25, fetch=False)
+                self.assertFalse(res.passed)
+                self.assertFalse(res.steps["ci_checks_passed"])
+                self.assertNotIn("pr_merged", res.steps)
+                self.assertIn("check.yml", res.errors[0])
+                called_cmds = [call.args[0] for call in mock_run.call_args_list]
+                self.assertFalse(any(cmd[:3] == ["gh", "pr", "merge"] for cmd in called_cmds))
+                mock_post_merge.assert_not_called()
 
     @patch("project_manager.gates.run_post_merge_gate")
     @patch("project_manager.gates.run_cmd")
