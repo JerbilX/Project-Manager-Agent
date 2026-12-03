@@ -28,6 +28,24 @@ _ISSUE_CLOSE_RE = re.compile(
     re.IGNORECASE,
 )
 _BRANCH_ISSUE_RE = re.compile(r"(?:^|[/-])issue-(\d+)(?:$|[/-])", re.IGNORECASE)
+_N1_MAX_NON_TEST_DOC_FILES = 5
+_N1_MAX_NON_TEST_DOC_LINES = 200
+_VERIFICATION_HEADING_RE = re.compile(
+    r"^#{2,3}\s+Verificaci[oó]n\b.*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_NEXT_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
+_NO_TEST_REASON_RE = re.compile(r"(?im)^\s*(?:[-*]\s*)?`?No-Test-Reason:\s*\S+")
+_FEAT_OR_FIX_TITLE_RE = re.compile(
+    r"^\s*(?:feat|fix)(?:\([^)]+\))?!?:",
+    re.IGNORECASE,
+)
+_COMMENT_APPROVE_RE = re.compile(r"^\s*##\s+PR Review:\s*`?APPROVE`?", re.IGNORECASE)
+_COMMENT_REQUEST_CHANGES_RE = re.compile(
+    r"^\s*##\s+PR Review:\s*`?REQUEST_CHANGES`?",
+    re.IGNORECASE,
+)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
 class GateError(RuntimeError):
@@ -307,21 +325,13 @@ def build_batch_summary(
     )
 
 
-def _resolve_ephemeral_branch(repo: str, pr_number: int, local_path: Any) -> str | None:
-    """Resolve the local ephemeral branch associated with the PR, if any."""
-    pr_res = run_cmd(
-        ["gh", "pr", "view", str(pr_number), "--repo", repo, "--json", "headRefName"],
-        cwd=local_path,
-        check=False,
-    )
+def _resolve_ephemeral_branch(
+    head_ref_name: str | None,
+    local_path: Any,
+) -> str | None:
     candidates: list[str] = []
-    if pr_res.returncode == 0 and pr_res.stdout.strip():
-        try:
-            head_ref = (json.loads(pr_res.stdout).get("headRefName") or "").strip()
-            if head_ref:
-                candidates.append(head_ref)
-        except json.JSONDecodeError:
-            pass
+    if head_ref_name and head_ref_name.strip():
+        candidates.append(head_ref_name.strip())
 
     head_res = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=local_path, check=False)
     if head_res.returncode == 0:
@@ -333,6 +343,203 @@ def _resolve_ephemeral_branch(repo: str, pr_number: int, local_path: Any) -> str
         if branch not in {"dev", "main", "HEAD"}:
             return branch
     return None
+
+
+def _normalize_rel_path(raw_path: str) -> str:
+    return raw_path.replace("\\", "/").lstrip("./")
+
+
+def _is_test_path(path: str) -> bool:
+    norm = _normalize_rel_path(path).lower()
+    name = norm.rsplit("/", 1)[-1]
+    return (
+        norm.startswith(("tests/", "test/"))
+        or "/tests/" in norm
+        or "/test/" in norm
+        or name.startswith("test_")
+        or name.endswith(
+            (
+                "_test.py",
+                ".test.ts",
+                ".test.tsx",
+                ".test.js",
+                ".test.jsx",
+                ".spec.ts",
+                ".spec.js",
+                "_spec.lua",
+            )
+        )
+    )
+
+
+def _is_docs_path(path: str) -> bool:
+    norm = _normalize_rel_path(path).lower()
+    name = norm.rsplit("/", 1)[-1]
+    return (
+        norm.startswith("docs/")
+        or "/docs/" in norm
+        or norm.endswith((".md", ".markdown", ".rst", ".txt", ".adoc"))
+        or name in {"license", ".gitignore"}
+    )
+
+
+def _has_nonempty_verification_section(body: str) -> bool:
+    match = _VERIFICATION_HEADING_RE.search(body)
+    if not match:
+        return False
+    after = body[match.end() :]
+    next_heading = _NEXT_HEADING_RE.search(after)
+    section = after[: next_heading.start()] if next_heading else after
+    cleaned = _HTML_COMMENT_RE.sub("", section).strip()
+    return bool(cleaned)
+
+
+def _is_feat_or_fix_pr(title: str, head_ref: str) -> bool:
+    if title.strip():
+        return bool(_FEAT_OR_FIX_TITLE_RE.match(title))
+    return head_ref.strip().lower().startswith(("feat/", "fix/"))
+
+
+def _has_approved_review(pr_data: dict[str, Any]) -> bool:
+    if str(pr_data.get("reviewDecision") or "").strip().upper() == "APPROVED":
+        return True
+
+    latest_reviews = pr_data.get("latestReviews")
+    if isinstance(latest_reviews, list):
+        for rev in latest_reviews:
+            if isinstance(rev, dict) and str(rev.get("state") or "").strip().upper() == "APPROVED":
+                return True
+
+    # GitHub blocks self-approval on own PRs, so pr-review publish falls back to COMMENTED.
+    approved = False
+    reviews = pr_data.get("reviews")
+    if isinstance(reviews, list):
+        for rev in reviews:
+            if not isinstance(rev, dict):
+                continue
+            state = str(rev.get("state") or "").strip().upper()
+            body = str(rev.get("body") or "")
+            if state == "APPROVED" or (
+                state == "COMMENTED" and _COMMENT_APPROVE_RE.match(body)
+            ):
+                approved = True
+            elif state == "CHANGES_REQUESTED" or (
+                state == "COMMENTED" and _COMMENT_REQUEST_CHANGES_RE.match(body)
+            ):
+                approved = False
+    return approved
+
+
+def _fetch_pr_metadata(
+    repo: str,
+    pr_number: int,
+    local_path: Any,
+    steps: dict[str, bool],
+    errors: list[str],
+) -> dict[str, Any] | None:
+    cmd = [
+        "gh",
+        "pr",
+        "view",
+        str(pr_number),
+        "--repo",
+        repo,
+        "--json",
+        "headRefName,title,body,files,reviews,latestReviews,reviewDecision",
+    ]
+    res = run_cmd(cmd, cwd=local_path, check=False)
+    raw = res.stdout.strip()
+    if res.returncode != 0 or not raw:
+        detail = res.stderr.strip() or f"exit code {res.returncode}"
+        steps["pr_policy_verified"] = False
+        errors.append(f"Step 'pr_policy_verified' failed ({' '.join(cmd)}): {detail}")
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        steps["pr_policy_verified"] = False
+        errors.append(f"Step 'pr_policy_verified' failed ({' '.join(cmd)}): invalid JSON ({exc}).")
+        return None
+    if not isinstance(data, dict):
+        steps["pr_policy_verified"] = False
+        errors.append(
+            f"Step 'pr_policy_verified' failed ({' '.join(cmd)}): expected JSON object, got {type(data).__name__}."
+        )
+        return None
+    return data
+
+
+def _verify_pr_policy(
+    pr_number: int,
+    pr_data: dict[str, Any],
+    local_path: Any,
+    steps: dict[str, bool],
+    errors: list[str],
+) -> bool:
+    body = str(pr_data.get("body") or "")
+    title = str(pr_data.get("title") or "")
+    head_ref = str(pr_data.get("headRefName") or "")
+    files_raw = pr_data.get("files")
+    files = files_raw if isinstance(files_raw, list) else []
+
+    policy_errors: list[str] = []
+
+    if not _has_nonempty_verification_section(body):
+        policy_errors.append(
+            f"PR #{pr_number} is missing a non-empty '### Verificación' (or '## Verificación') section in its body."
+        )
+
+    non_test_doc_files: list[dict[str, Any]] = []
+    touched_tests: list[str] = []
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        path = str(entry.get("path") or "")
+        if not path:
+            continue
+        if _is_test_path(path):
+            touched_tests.append(path)
+        elif not _is_docs_path(path):
+            non_test_doc_files.append(entry)
+
+    has_tests_dir = (Path(local_path) / "tests").is_dir()
+    if (
+        _is_feat_or_fix_pr(title, head_ref)
+        and has_tests_dir
+        and non_test_doc_files
+        and not touched_tests
+        and not _NO_TEST_REASON_RE.search(body)
+    ):
+        preview = ", ".join(str(item.get("path") or "") for item in non_test_doc_files[:3])
+        policy_errors.append(
+            f"PR #{pr_number} modifies source files ({preview}) in a repository with 'tests/' "
+            "without touching any test file or declaring 'No-Test-Reason: <motivo>' in the PR body. "
+            "Add test coverage or run pr-reviewer first."
+        )
+
+    changed_file_count = len(non_test_doc_files)
+    changed_lines = sum(
+        int(item.get("additions") or 0) + int(item.get("deletions") or 0)
+        for item in non_test_doc_files
+    )
+    if (
+        changed_file_count > _N1_MAX_NON_TEST_DOC_FILES
+        or changed_lines > _N1_MAX_NON_TEST_DOC_LINES
+    ) and not _has_approved_review(pr_data):
+        policy_errors.append(
+            f"PR #{pr_number} exceeds N1 fast-path threshold ({changed_file_count} files, "
+            f"{changed_lines} lines changed excluding tests/docs; limit is "
+            f"{_N1_MAX_NON_TEST_DOC_FILES} files / {_N1_MAX_NON_TEST_DOC_LINES} lines) "
+            "and has no APPROVED review. Run pr-reviewer first."
+        )
+
+    if policy_errors:
+        steps["pr_policy_verified"] = False
+        errors.extend(policy_errors)
+        return False
+
+    steps["pr_policy_verified"] = True
+    return True
 
 
 def _run_land_step(
@@ -501,7 +708,16 @@ def land_pr(
 
     steps: dict[str, bool] = {}
     errors: list[str] = []
-    ephemeral_branch = _resolve_ephemeral_branch(repo, pr_number, local_path)
+
+    pr_data = _fetch_pr_metadata(repo, pr_number, local_path, steps, errors)
+    if pr_data is None:
+        return _failed_land_result(repo, local_path, issue_number, pr_number, steps, errors)
+
+    head_ref_name = str(pr_data.get("headRefName") or "").strip() or None
+    ephemeral_branch = _resolve_ephemeral_branch(head_ref_name, local_path)
+
+    if not _verify_pr_policy(pr_number, pr_data, local_path, steps, errors):
+        return _failed_land_result(repo, local_path, issue_number, pr_number, steps, errors)
 
     if not _verify_pr_checks(repo, pr_number, local_path, steps, errors):
         return _failed_land_result(repo, local_path, issue_number, pr_number, steps, errors)
