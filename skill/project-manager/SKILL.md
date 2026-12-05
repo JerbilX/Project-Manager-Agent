@@ -54,9 +54,10 @@ Antes de procesar la primera Issue, definir los subagentes acotados una sola vez
 - **`bounded-implementer`:** `EnableWriteTools: true`, `EnableSubagentTools: false`, `EnableMCPTools: false` por defecto (`EnableMCPTools: true` **únicamente** cuando el repositorio requiera herramientas MCP, como servidores ESO).
 - **`bounded-reviewer`:** `EnableWriteTools: true`, `EnableMCPTools: false`, `EnableSubagentTools: false` para todas las auditorías con `pr-reviewer`.
 
-**Umbral `N1` *inline* vs. Subagente Acotado:**
-- Ejecutar *inline* (sin subagente) **únicamente 1 tarea `N1` trivial de `<= 5–6` turnos**.
-- Lotes de **`2+` tareas `N1`** o tareas de **`>= 5` turnos** deben delegarse siempre en `bounded-implementer`.
+**Estrategia de Delegación (`Inline` vs. `Batch N1` vs. `1:1 N2`):**
+- **1 tarea `N1` trivial (`<= 5–6` turnos):** Ejecutar *inline* (sin subagente).
+- **Grupo cohesivo de `2–4` issues `N1` en el mismo repositorio:** Delegar el grupo completo a **un único `bounded-implementer`** que las implemente en secuencia (conservando rama efímera, PR con `Closes #<id>` y `pm-agent land` por cada issue), en lugar de instanciar un subagente nuevo por cada `N1`. (Si el lote `N1` supera 4 issues, dividirlo en subgrupos cohesivos de `2–4`).
+- **Issues `N2`, `1` issue `N1` no trivial (`> 5–6` turnos) o lotes `/goal` de alto riesgo:** Reservar el aislamiento **`1 subagente = 1 issue`** (`bounded-implementer`) + auditoría obligatoria con **`bounded-reviewer` (`pr-reviewer`)** en `N2`, `N1` fuera de umbral y `/goal` de alto riesgo.
 
 Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictamente el parámetro `Model` de `invoke_subagent` según su `model_profile`:
 - `fast` -> **`Model: "flash"` explícito** cuando la sesión coordinadora corre en un modelo superior (`balanced` / `deep`), o `Model: "inherit"` solo si la sesión coordinadora ya corre en *Gemini 4 Hydrogen Medium*.
@@ -70,7 +71,11 @@ Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictame
    ```
    *(Debe retornar exit code `0`: rama `dev`, árbol limpio y sincronizado con `origin/dev`. Si falla, no lanzar subagente: sincronizar `dev` o detener el lote).*
 2. **Implementación Aislada (`invoke_subagent`):**
-   - Invocar `invoke_subagent` (`TypeName: "bounded-implementer"`, `Role: "Issue #<id> Implementer"`, `Model` enrutado según `model_profile`) instruyéndolo a:
+   - **Para grupo cohesivo `N1` (`2–4` issues en el mismo repo):** Invocar un único `invoke_subagent` (`TypeName: "bounded-implementer"`, `Role: "Batch N1 Implementer"`, `Model` enrutado según `model_profile`) instruyéndolo a procesar las issues en secuencia estricta:
+     1. Por cada issue `#<id>` en orden: verificar `pm-agent gate <repo_or_path> --stage pre-task` (desde la 2.ª issue), ejecutar `issue-driven-workflow` (Pasos 1 a 6) sobre `<feat|fix>/issue-<id>-<slug>` creada desde `origin/dev`, verificar `tests` + `linter` + `git diff --stat` al 100%, abrir PR hacia `dev` con `Closes #<id>` y sección `### Verificación`.
+     2. Si cumple *Fast-Path `N1`* (`<= 5` archivos y `<= 200` líneas fuera de `tests/`/`docs/`), ejecutar `pm-agent land <repo_or_path> --issue <id> --pr <pr_id>` antes de pasar a la siguiente issue del grupo; si excede el umbral `N1`, detenerse en ese PR y reportar `<pr_id>` al PM para auditoría obligatoria con `bounded-reviewer`.
+     3. Al finalizar el grupo, reportar los `<pr_id>`, URLs y confirmación de `pm-agent land` de cada issue.
+   - **Para `1` issue aislada (`N2`, `N1` no trivial o `/goal` de alto riesgo):** Invocar `invoke_subagent` (`TypeName: "bounded-implementer"`, `Role: "Issue #<id> Implementer"`, `Model` enrutado según `model_profile`) instruyéndolo a:
      1. Ejecutar `issue-driven-workflow` (Pasos 1 a 6) en `<repo_or_path>` sobre la rama `<feat|fix>/issue-<id>-<slug>` creada desde `origin/dev`.
      2. Si la Issue acordó un ADR en el Plan de Lote, registrarlo con `adr-manager` en `status: accepted` e incluir `# Ref: docs/adr/NNNN-...` (o equivalente del lenguaje).
      3. Verificar que `tests`, `linter` y `git diff --stat` pasen al 100%, hacer commit atómico, push y abrir el PR hacia `dev` con `Closes #<id>` (sin mergear).
@@ -90,8 +95,9 @@ Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictame
 ---
 
 ### Fase 3: Quality Gate de Fin de Lote (`codebase-auditor`) y Reporte Ejecutivo
-1. **Auditoría Integral del Repositorio:**
-   Ejecutar `codebase-audit scan <repo_path> --run-checks --out /tmp/pm_batch_audit.json` (skill `codebase-auditor`) para verificar que el lote no introdujo monolitos, deriva arquitectónica ni tests rotos.
+1. **Auditoría Integral del Repositorio (Solo `N2` o pedido explícito):**
+   Ejecutar `codebase-audit scan <repo_path> --run-checks --out /tmp/pm_batch_audit.json` (skill `codebase-auditor`) **únicamente cuando el lote incluya al menos una issue `N2`** (o bajo pedido explícito del Arquitecto) para verificar que el lote no introdujo monolitos, deriva arquitectónica ni tests rotos.
+   - **Omitir en lotes 100% `N1`**, ya que cada issue quedó validada por sus checks locales y `pm-agent land`.
    - **No re-ejecutar manualmente la suite de tests** si `codebase-audit scan --run-checks` ya la ejecutó y pasó al 100%.
 2. **Reporte Consolidado del Lote (`pm-agent batch-summary`):**
    ```bash
