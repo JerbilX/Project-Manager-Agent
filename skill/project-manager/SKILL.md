@@ -41,18 +41,25 @@ PYTHONPATH="$HOME/Proyectos-IA-V3/Project-Manager-Agent/src" python3 -m project_
    - Validar semánticamente la clasificación (`N1`/`N2`, `requires_adr_review` y `model_profile`) en issues sin cabecera explícita (`**Model:**`) antes de sugerir el modelo de UI.
    - Verificar `file_collisions` para confirmar que los cambios fundacionales precedan a sus consumidores.
    - Si `dependency_cycles` no está vacío, detener el plan y escalarlo al Arquitecto antes de iniciar la Fase 2.
-3. **Agrupación por Dificultad, Modelo Sugerido y Opciones Numeradas:**
+3. **Agrupación por Dificultad, Modelo Sugerido, Modo Recomendado y Opciones Numeradas:**
    - Si hay varias Issues pendientes, agruparlas por nivel de dificultad/tamaño (priorizando mejoras pequeñas para achicar el backlog) y ordenar los grupos de menor a mayor dificultad (respetando `recommended_order`).
    - Identificar **antes de arrancar la Fase 2** toda Issue en `adr_review_issues` (o `N2` que introduzca módulos, dependencias, persistencia, contratos entre capas o conflicto con un ADR `accepted`).
-   - Presentar al Arquitecto un resumen ejecutivo funcional por grupo (**sin mostrar números de `#issue` ni `#PR`**), indicando en cada grupo el **modelo concreto recomendado en la UI** (el mayor `model_profile` del grupo: `fast` < `balanced` < `deep`, p. ej. `Gemini 4 Hydrogen Medium`, `Gemini 4 Carbon Medium` o `Neon High / Pro`) e incluyendo opciones breves para cualquier decisión de diseño/ADR pendiente. Recomendar el grupo más sencillo y ofrecer **opciones numeradas (`1, 2, 3...`)** para elegir qué grupo ejecutar de forma autónoma (estilo `/goal`). Aguardar su elección antes de iniciar la Fase 2.
+   - Etiquetar cada grupo con una **recomendación de ejecución** para evitar el overhead del PM cuando no se justifica:
+     - **`Ejecutar con PM`:** Grupos cohesivos de `2–4` issues `N1` (aprovechan batch + *Fast-Path*) o lotes `N2` de `3+` issues / con dependencias o ADR pendiente.
+     - **`Directo en chat`:** `1` sola issue `N1`, o `1–2` issues `N2` aisladas sin ADR complejo donde resolverlas directo ahorra arranques en frío y doble auditoría.
+   - Presentar al Arquitecto un resumen ejecutivo funcional por grupo (**sin mostrar números de `#issue` ni `#PR`**), indicando en cada grupo el **modelo concreto recomendado en la UI** (el mayor `model_profile` del grupo: `fast` < `balanced` < `deep`, p. ej. `Gemini 4 Hydrogen Medium`, `Gemini 4 Carbon Medium` o `Neon High / Pro`), su **modo recomendado** (`Ejecutar con PM` vs `Directo en chat`) y opciones breves para cualquier decisión de diseño/ADR pendiente. Recomendar el grupo más sencillo y ofrecer **opciones numeradas (`1, 2, 3...`)** para elegir qué grupo ejecutar. Aguardar su elección antes de iniciar la Fase 2.
+   - **Si el Arquitecto elige un grupo marcado como `Directo en chat`:** ofrecerle resolverlo **inline en esta misma sesión** siguiendo `issue-driven-workflow` (sin lanzar `bounded-implementer`, `bounded-reviewer` ni `codebase-auditor`) **y entregarle además un prompt copiable** listo para pegar en un chat nuevo limpio (con `<repo_or_path>`, los `#id` en `recommended_order` y la orden de ejecutar `issue-driven-workflow` directamente sin PM), para que elija si seguir acá o abrir chat limpio.
 
 ---
 
 ### Fase 2: Ejecución Secuencial con Aislamiento de Contexto y `pm-agent land`
 **Registro de Subagentes Acotados al inicio del lote (`define_subagent`, prohibido `TypeName: "self"`):**
 Antes de procesar la primera Issue, definir los subagentes acotados una sola vez en la sesión (evita pagar el piso de ~18.2K–22.0K tokens/turno de `TypeName: "self"` frente a ~8.0K):
-- **`bounded-implementer`:** `EnableWriteTools: true`, `EnableSubagentTools: false`, `EnableMCPTools: false` por defecto (`EnableMCPTools: true` **únicamente** cuando el repositorio requiera herramientas MCP, como servidores ESO).
+- **`bounded-implementer`:** `EnableWriteTools: true`, `EnableSubagentTools: false`, `EnableMCPTools: false` estricto por defecto (`EnableMCPTools: true` **únicamente** cuando las issues concretas del lote requieran herramientas MCP; nunca activarlo por defecto en tareas locales de código/tests).
 - **`bounded-reviewer`:** `EnableWriteTools: true`, `EnableMCPTools: false`, `EnableSubagentTools: false` para todas las auditorías con `pr-reviewer`.
+
+**Briefing Acotado en `invoke_subagent` (Sin Exploración Extra del PM):**
+- Incluir directamente en el prompt del subagente: el cuerpo completo o resumen accionable de cada issue obtenido de `/tmp/pm_inspect.json` (evitando que re-ejecute `gh issue view`), los archivos probables/colisiones ya reportados en `file_collisions` y el comando de verificación estándar del repo (p. ej. `./scripts/check.sh`). El coordinador no debe explorar código extra para armar este briefing.
 
 **Estrategia de Delegación (`Inline` vs. `Batch N1` vs. `1:1 N2`):**
 - **1 tarea `N1` trivial (`<= 5–6` turnos):** Ejecutar *inline* (sin subagente).
@@ -86,11 +93,11 @@ Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictame
      - **Si `REQUEST_CHANGES`:** Re-invocar corrección en la misma rama efímera (escalando `fast -> balanced` / `"pro"` si el subagente `fast` rebota y requiere remediación compleja) y re-auditar (máximo **2 ciclos**; si persiste un `BLOCKER` o conflicto con `docs/adr/`, detener el lote y escalar al Arquitecto).
      - **Si `APPROVE`:** Avanzar al paso 4 (`pm-agent land`).
 4. **Integración Atómica y Post-Merge Gate (`pm-agent land`):**
-   Ejecutar la integración a `dev` en un único paso determinista (reemplaza merge, cierre, switch, pull, limpieza de rama y post-merge gate):
+   Ejecutar la integración a `dev` en un único paso determinista (reemplaza merge, cierre, switch, pull, limpieza de rama y post-merge gate), agregando `--wait` cuando el repositorio tenga `.github/workflows/check.yml` para evitar turnos manuales de espera/reintento de CI:
    ```bash
-   pm-agent land <repo_or_path> --issue <id> --pr <pr_id>
+   pm-agent land <repo_or_path> --issue <id> --pr <pr_id> --wait
    ```
-   *(Debe retornar exit code `0` antes de avanzar a la siguiente Issue del lote. Usar `pm-agent gate <repo_or_path> --stage post-merge --issue <id> --pr <pr_id>` solo como verificación independiente o diagnóstico).*
+   *(Debe retornar exit code `0` antes de avanzar a la siguiente Issue del lote. Omitir `--wait` en repos sin CI o usar `pm-agent gate <repo_or_path> --stage post-merge --issue <id> --pr <pr_id>` solo como verificación independiente o diagnóstico).*
 
 ---
 
@@ -98,7 +105,7 @@ Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictame
 1. **Auditoría Integral del Repositorio (Solo `N2` o pedido explícito):**
    Ejecutar `codebase-audit scan <repo_path> --run-checks --out /tmp/pm_batch_audit.json` (skill `codebase-auditor`) **únicamente cuando el lote incluya al menos una issue `N2`** (o bajo pedido explícito del Arquitecto) para verificar que el lote no introdujo monolitos, deriva arquitectónica ni tests rotos.
    - **Omitir en lotes 100% `N1`**, ya que cada issue quedó validada por sus checks locales y `pm-agent land`.
-   - **No re-ejecutar manualmente la suite de tests** si `codebase-audit scan --run-checks` ya la ejecutó y pasó al 100%.
+   - **Prohibido re-ejecutar `./scripts/check.sh` o suites de test manualmente** si `codebase-audit scan --run-checks` ya las ejecutó y pasaron al 100%.
 2. **Reporte Consolidado del Lote (`pm-agent batch-summary`):**
    ```bash
    pm-agent batch-summary <repo_or_path> --issues <id1,id2,...> --format markdown
