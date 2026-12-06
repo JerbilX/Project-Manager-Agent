@@ -8,7 +8,7 @@ Documentado en [`ADR-0001`](docs/adr/0001-arquitectura-orquestador-lotes-mas-cli
 
 1. **Fase 1 — Triage Determinista y Plan de Lote (*Front-Loading Executive Decisions*):**
    - `pm-agent inspect <repo_or_path> [--issues 4,5,6] [--compact]` recolecta estado Git (`branch`, `is_clean`, `synced_with_origin_dev`), especificación completa de las Issues del lote, clasificación preliminar `N1`/`N2`, perfil de modelo `model_profile` (`fast` | `balanced` | `deep`) y modelo concreto sugerido `recommended_model` desde `**Model:** ...` (con fallback Hydrogen-First para issues legadas y validación semántica del PM en issues sin cabecera explícita), dependencias, PRs abiertos y gobernanza local (`docs/adr/` aceptados, `.agents/rules/`, `CONTRIBUTING.md`). Con `--compact`, omite cuerpos completos de `governance_docs` y trunca cuerpos largos de issues preservando todos los metadatos de triage.
-   - En modo ejecutivo (`"dame al PM"`), el agente agrupa las tareas de menor a mayor dificultad (sin exponer IDs técnicos de `#issue`/`#PR`), sugiere en cada opción numerada el **modelo concreto recomendado para la UI** y levanta **al inicio** todas las decisiones ejecutivas o ADRs pendientes para aprobación única del Arquitecto.
+   - En modo ejecutivo (`"dame al PM"`), el agente agrupa las tareas de menor a mayor dificultad (sin exponer IDs técnicos de `#issue`/`#PR`), etiqueta cada grupo con su modo recomendado (`Ejecutar con PM` vs `Directo en chat`, ofreciendo ejecución *inline* o un prompt copiable para chat nuevo cuando convenga ir directo), sugiere el **modelo concreto recomendado para la UI** y levanta **al inicio** todas las decisiones ejecutivas o ADRs pendientes para aprobación única del Arquitecto.
 2. **Fase 2 — Ejecución por Tarea con Aislamiento de Contexto y Auto-Merge a `dev`:**
    - **Pre-Task Gate (`pm-agent gate --stage pre-task`):** Verifica por código que el workspace esté en `dev`, con árbol limpio y sincronizado con `origin/dev`.
    - **Enrutamiento de `Model` en `invoke_subagent`:** Cada tarea enruta automáticamente el parámetro `Model` según su `model_profile` (`fast` → `"inherit"` en sesión *Gemini 4 Hydrogen Medium* o `"flash"` si corre en un modelo superior, `balanced` → `"inherit"`, `deep` → `"pro"` o `"inherit"` si la sesión ya corre en `deep`, evitando variantes *Orchestrator* en implementadores; con escalado `fast -> balanced` / `"pro"` si rebota en `pr-reviewer` y requiere remediación compleja).
@@ -40,7 +40,7 @@ pm-agent inspect /ruta/al/repo --issues 4,5,6 --compact
 pm-agent gate /ruta/al/repo --stage pre-task
 
 # 3. Fase 2 (Land Post-Aprobación): Squash merge, cierre de Issue, sync dev, limpieza y post-merge gate
-pm-agent land /ruta/al/repo --issue 4 --pr 10
+pm-agent land /ruta/al/repo --issue 4 --pr 10 --wait
 
 # 4. Fase 2 (Post-Merge Gate independiente): Verificar cierre de Issue, merge de PR a dev y sincronización local
 pm-agent gate /ruta/al/repo --stage post-merge --issue 4 --pr 10
