@@ -205,8 +205,16 @@ class TestCLI(unittest.TestCase):
         )
         out_buf = io.StringIO()
         with redirect_stdout(out_buf):
-            code = main(["land", "/tmp/repo", "--issue", "17", "--pr", "25", "--no-fetch"])
+            code = main(["land", "/tmp/repo", "--issue", "17", "--pr", "25", "--no-fetch", "--wait", "--wait-timeout", "45"])
         self.assertEqual(code, 0)
+        mock_land.assert_called_once_with(
+            "/tmp/repo",
+            issue_number=17,
+            pr_number=25,
+            fetch=False,
+            wait=True,
+            wait_timeout=45,
+        )
         payload = json.loads(out_buf.getvalue())
         self.assertTrue(payload["passed"])
         self.assertEqual(payload["deleted_local_branch"], "feat/issue-17-land")

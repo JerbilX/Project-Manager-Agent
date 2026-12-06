@@ -123,6 +123,17 @@ def _register_land_subparser(subparsers: Any) -> None:
     land_p.add_argument("--issue", type=int, required=True, help="Issue number.")
     land_p.add_argument("--pr", type=int, required=True, help="Pull Request number.")
     land_p.add_argument(
+        "--wait",
+        action="store_true",
+        help="Poll pending or unregistered CI checks before failing.",
+    )
+    land_p.add_argument(
+        "--wait-timeout",
+        type=int,
+        default=90,
+        help="Max seconds to wait for CI checks when --wait is enabled (default: 90).",
+    )
+    land_p.add_argument(
         "--no-fetch",
         action="store_true",
         help="Skip `git fetch --prune origin` in post-merge verification.",
@@ -230,6 +241,8 @@ def _cmd_land(args: argparse.Namespace) -> int:
         issue_number=args.issue,
         pr_number=args.pr,
         fetch=not args.no_fetch,
+        wait=bool(args.wait),
+        wait_timeout=args.wait_timeout,
     )
     _write_or_print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False), args.out)
     return 0 if result.passed else 1
