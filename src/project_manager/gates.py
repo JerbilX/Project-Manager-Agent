@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -631,14 +632,14 @@ def _handle_empty_pr_checks(
     return True
 
 
-def _verify_pr_checks(
+def _check_pr_checks_once(
     repo: str,
     pr_number: int,
     local_path: Any,
     steps: dict[str, bool],
     errors: list[str],
-) -> bool:
-    """Verify that all reported PR checks are in `pass` or `skipping` bucket before merging."""
+) -> str:
+    """Evaluate PR checks once and return `'passed'`, `'pending'`, or `'failed'`."""
     cmd = ["gh", "pr", "checks", str(pr_number), "--repo", repo, "--json", "name,state,bucket"]
     res = run_cmd(cmd, cwd=local_path, check=False)
     raw = res.stdout.strip()
@@ -648,47 +649,83 @@ def _verify_pr_checks(
             detail = res.stderr.strip() or f"exit code {res.returncode}"
             steps["ci_checks_passed"] = False
             errors.append(f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): {detail}")
-            return False
-        return _handle_empty_pr_checks(pr_number, local_path, cmd, steps, errors)
+            return "failed"
+        return "passed" if _handle_empty_pr_checks(pr_number, local_path, cmd, steps, errors) else "pending"
 
     try:
         checks_data = json.loads(raw)
     except json.JSONDecodeError as exc:
         steps["ci_checks_passed"] = False
         errors.append(f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): invalid JSON ({exc}).")
-        return False
+        return "failed"
 
     if not isinstance(checks_data, list):
         steps["ci_checks_passed"] = False
         errors.append(
             f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): expected JSON list, got {type(checks_data).__name__}."
         )
-        return False
+        return "failed"
 
     if not checks_data:
-        return _handle_empty_pr_checks(pr_number, local_path, cmd, steps, errors)
+        return "passed" if _handle_empty_pr_checks(pr_number, local_path, cmd, steps, errors) else "pending"
 
-    failing: list[str] = []
+    non_passing: list[str] = []
+    has_hard_failure = False
     for item in checks_data:
         if not isinstance(item, dict):
             steps["ci_checks_passed"] = False
             errors.append(
                 f"Step 'ci_checks_passed' failed ({' '.join(cmd)}): invalid check entry {item!r}."
             )
-            return False
+            return "failed"
         bucket = str(item.get("bucket") or "").strip().lower()
         if bucket not in {"pass", "skipping"}:
             name = str(item.get("name") or "<unnamed>")
             state = str(item.get("state") or "UNKNOWN")
-            failing.append(f"{name} (bucket={bucket or 'unknown'}, state={state})")
+            non_passing.append(f"{name} (bucket={bucket or 'unknown'}, state={state})")
+            if bucket != "pending":
+                has_hard_failure = True
 
-    if failing:
+    if non_passing:
         steps["ci_checks_passed"] = False
-        errors.append(f"PR #{pr_number} has non-passing CI checks: {', '.join(failing)}.")
-        return False
+        errors.append(f"PR #{pr_number} has non-passing CI checks: {', '.join(non_passing)}.")
+        return "failed" if has_hard_failure else "pending"
 
     steps["ci_checks_passed"] = True
-    return True
+    return "passed"
+
+
+def _verify_pr_checks(
+    repo: str,
+    pr_number: int,
+    local_path: Any,
+    steps: dict[str, bool],
+    errors: list[str],
+    *,
+    wait: bool = False,
+    wait_timeout: int = 90,
+    wait_interval: float = 5.0,
+) -> bool:
+    """Verify PR checks pass, optionally polling until pending/unregistered checks finish."""
+    if not wait:
+        return _check_pr_checks_once(repo, pr_number, local_path, steps, errors) == "passed"
+
+    deadline = time.monotonic() + wait_timeout
+    while True:
+        attempt_errors: list[str] = []
+        status = _check_pr_checks_once(repo, pr_number, local_path, steps, attempt_errors)
+        if status == "passed":
+            return True
+        if status == "failed":
+            errors.extend(attempt_errors)
+            return False
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            errors.extend(attempt_errors)
+            errors.append(f"Timed out after {wait_timeout}s waiting for PR #{pr_number} CI checks.")
+            return False
+        time.sleep(min(wait_interval, remaining))
 
 
 def land_pr(
@@ -696,8 +733,16 @@ def land_pr(
     issue_number: int,
     pr_number: int,
     fetch: bool = False,
+    wait: bool = False,
+    wait_timeout: int = 90,
+    wait_interval: float = 5.0,
 ) -> LandResult:
     """Verify CI checks, squash-merge PR, close issue, sync local `dev`, clean branch, and verify."""
+    if wait_timeout < 0:
+        raise GateError(f"Invalid wait_timeout={wait_timeout}; expected >= 0.")
+    if wait_interval < 0:
+        raise GateError(f"Invalid wait_interval={wait_interval}; expected >= 0.")
+
     try:
         repo, local_path = resolve_repo(repo_or_path)
     except InspectorError as exc:
@@ -719,7 +764,16 @@ def land_pr(
     if not _verify_pr_policy(pr_number, pr_data, local_path, steps, errors):
         return _failed_land_result(repo, local_path, issue_number, pr_number, steps, errors)
 
-    if not _verify_pr_checks(repo, pr_number, local_path, steps, errors):
+    if not _verify_pr_checks(
+        repo,
+        pr_number,
+        local_path,
+        steps,
+        errors,
+        wait=wait,
+        wait_timeout=wait_timeout,
+        wait_interval=wait_interval,
+    ):
         return _failed_land_result(repo, local_path, issue_number, pr_number, steps, errors)
 
     if not _run_land_step(

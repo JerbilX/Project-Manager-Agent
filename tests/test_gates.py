@@ -357,6 +357,80 @@ class TestGates(unittest.TestCase):
             self.assertFalse(any(cmd[:3] == ["gh", "pr", "merge"] for cmd in called_cmds))
             mock_post_merge.assert_not_called()
 
+    @patch("project_manager.gates.time.sleep")
+    @patch("project_manager.gates.time.monotonic")
+    @patch("project_manager.gates.run_post_merge_gate")
+    @patch("project_manager.gates.run_cmd")
+    @patch("project_manager.gates.resolve_repo")
+    def test_land_pr_wait_polls_pending_until_pass(
+        self,
+        mock_resolve: unittest.mock.MagicMock,
+        mock_run: unittest.mock.MagicMock,
+        mock_post_merge: unittest.mock.MagicMock,
+        mock_monotonic: unittest.mock.MagicMock,
+        mock_sleep: unittest.mock.MagicMock,
+    ) -> None:
+        mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
+        mock_monotonic.side_effect = [0.0, 1.0, 6.0]
+        mock_post_merge.return_value = GateCheckResult(
+            repo="JerbilX/Repo",
+            stage=GateStage.POST_MERGE,
+            passed=True,
+        )
+        mock_run.side_effect = [
+            _proc(_pr_view_json()),
+            _proc("feat/issue-17-land\n"),
+            _proc(json.dumps([{"name": "ci", "state": "IN_PROGRESS", "bucket": "pending"}]), returncode=8),
+            _proc(json.dumps([{"name": "ci", "state": "SUCCESS", "bucket": "pass"}])),
+            _proc("merged\n"),
+            _proc("closed\n"),
+            _proc("switched\n"),
+            _proc("pulled\n"),
+            _proc("feat/issue-17-land\n"),
+            _proc("deleted\n"),
+        ]
+
+        res = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False, wait=True, wait_timeout=30, wait_interval=5.0)
+        self.assertTrue(res.passed)
+        self.assertTrue(res.steps["ci_checks_passed"])
+        mock_sleep.assert_called_once_with(5.0)
+
+    @patch("project_manager.gates.time.sleep")
+    @patch("project_manager.gates.time.monotonic")
+    @patch("project_manager.gates.run_post_merge_gate")
+    @patch("project_manager.gates.run_cmd")
+    @patch("project_manager.gates.resolve_repo")
+    def test_land_pr_wait_fails_fast_on_hard_failure_and_times_out_on_pending(
+        self,
+        mock_resolve: unittest.mock.MagicMock,
+        mock_run: unittest.mock.MagicMock,
+        mock_post_merge: unittest.mock.MagicMock,
+        mock_monotonic: unittest.mock.MagicMock,
+        mock_sleep: unittest.mock.MagicMock,
+    ) -> None:
+        mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
+        mock_monotonic.return_value = 0.0
+        mock_run.side_effect = [
+            _proc(_pr_view_json()),
+            _proc("feat/issue-17-land\n"),
+            _proc(json.dumps([{"name": "ci", "state": "FAILURE", "bucket": "fail"}]), returncode=1),
+        ]
+        fail_res = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False, wait=True, wait_timeout=30)
+        self.assertFalse(fail_res.passed)
+        mock_sleep.assert_not_called()
+
+        mock_run.reset_mock()
+        mock_monotonic.side_effect = [0.0, 12.0]
+        mock_run.side_effect = [
+            _proc(_pr_view_json()),
+            _proc("feat/issue-17-land\n"),
+            _proc(json.dumps([{"name": "ci", "state": "IN_PROGRESS", "bucket": "pending"}]), returncode=8),
+        ]
+        timeout_res = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False, wait=True, wait_timeout=10)
+        self.assertFalse(timeout_res.passed)
+        self.assertTrue(any("Timed out after 10s" in err for err in timeout_res.errors))
+        mock_post_merge.assert_not_called()
+
     @patch("project_manager.gates.run_post_merge_gate")
     @patch("project_manager.gates.run_cmd")
     @patch("project_manager.gates.resolve_repo")
