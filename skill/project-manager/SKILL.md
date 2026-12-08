@@ -36,7 +36,7 @@ CLI: `pm-agent` en `$PATH` (fallback: `PYTHONPATH="$HOME/Proyectos-IA-V3/Project
 - **Ciclo por Issue:**
   1. `pm-agent gate <repo_or_path> --stage pre-task` (exit `0`).
   2. Ejecutar `issue-driven-workflow` Pasos 1–6 (ADR `accepted` si aplica) -> PR a `dev` con `### Verificación` y test (o `No-Test-Reason:`).
-  3. Pre-merge: *Fast-Path* por defecto (checks 100% + `### Verificación` + test o `No-Test-Reason:` -> omitir `pr-reviewer`). Invocar `bounded-reviewer` (`pr-reviewer`) solo ante riesgo real (arquitectura, persistencia/esquemas, seguridad/protocolos) o pedido explícito (máx 2 ciclos si `REQUEST_CHANGES`, escalar `fast -> balanced`/`pro` si rebota).
+  3. Pre-merge: *Fast-Path* por defecto (checks 100% + `### Verificación` + test o `No-Test-Reason:` -> omitir `pr-reviewer`). Invocar `bounded-reviewer` (`pr-reviewer`) solo ante riesgo real (arquitectura, persistencia/esquemas, seguridad/protocolos) o pedido explícito, con paridad estricta al `**Model:**` de la Issue (`"flash"` si es `fast`, `"inherit"`/`"pro"` solo si es `balanced`/`deep`, sin heredar un modelo superior de la UI). Ante `REQUEST_CHANGES`, reutilizar el mismo `bounded-reviewer` (`conversationId`) vía `send_message` para verificar el commit delta y estado de checks (máx 2 ciclos; escalar modelo únicamente si rebota en un segundo ciclo).
   4. `pm-agent land <repo_or_path> --issue <id> --pr <pr_id> [--wait]` (`--wait` si existe `.github/workflows/check.yml`).
 
 ## Fase 3: Cierre y Quality Gate
