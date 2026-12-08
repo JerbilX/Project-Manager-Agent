@@ -3,8 +3,8 @@ name: project-manager
 description: >-
   Orchestrate batches of GitHub Issues end-to-end on `dev` using deterministic
   Git/GitHub gates (`pm-agent`), front-loaded architectural triage, context-isolated
-  implementation subagents (`issue-driven-workflow`), fast-path N1 or clean-context
-  PR audits (`pr-reviewer` for N2/high-risk `/goal`) with `pm-agent land` to `dev`,
+  implementation subagents (`issue-driven-workflow`), fast-path or clean-context
+  PR audits (`pr-reviewer` for high-risk changes or explicit Architect request) with `pm-agent land` to `dev`,
   and an end-of-batch quality gate (`codebase-auditor`). ACTIVATE when asked to
   execute a batch/sprint of GitHub Issues, plan and run multiple backlog tickets
   sequentially, or coordinate automated delivery across a repository backlog.
@@ -64,7 +64,7 @@ Antes de procesar la primera Issue, definir los subagentes acotados una sola vez
 **Estrategia de Delegación (`Inline` vs. `Batch N1` vs. `1:1 N2`):**
 - **1 tarea `N1` trivial (`<= 5–6` turnos):** Ejecutar *inline* (sin subagente).
 - **Grupo cohesivo de `2–4` issues `N1` en el mismo repositorio:** Delegar el grupo completo a **un único `bounded-implementer`** que las implemente en secuencia (conservando rama efímera, PR con `Closes #<id>` y `pm-agent land` por cada issue), en lugar de instanciar un subagente nuevo por cada `N1`. (Si el lote `N1` supera 4 issues, dividirlo en subgrupos cohesivos de `2–4`).
-- **Issues `N2`, `1` issue `N1` no trivial (`> 5–6` turnos) o lotes `/goal` de alto riesgo:** Reservar el aislamiento **`1 subagente = 1 issue`** (`bounded-implementer`) + auditoría obligatoria con **`bounded-reviewer` (`pr-reviewer`)** en `N2`, `N1` fuera de umbral y `/goal` de alto riesgo.
+- **Issues `N2`, `1` issue `N1` no trivial (`> 5–6` turnos) o lotes `/goal` de alto riesgo:** Reservar el aislamiento **`1 subagente = 1 issue`** (`bounded-implementer`) + auditoría con **`bounded-reviewer` (`pr-reviewer`)** únicamente cuando haya cambios de riesgo real (arquitectura, persistencia/esquemas, seguridad o protocolos) o pedido explícito del Arquitecto.
 
 Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictamente el parámetro `Model` de `invoke_subagent` según su `model_profile`:
 - `fast` -> **`Model: "flash"` explícito** cuando la sesión coordinadora corre en un modelo superior (`balanced` / `deep`), o `Model: "inherit"` solo si la sesión coordinadora ya corre en *Gemini 4 Hydrogen Medium*.
@@ -80,16 +80,16 @@ Por cada Issue `#<id>` en el orden aprobado del Plan de Lote, enrutar estrictame
 2. **Implementación Aislada (`invoke_subagent`):**
    - **Para grupo cohesivo `N1` (`2–4` issues en el mismo repo):** Invocar un único `invoke_subagent` (`TypeName: "bounded-implementer"`, `Role: "Batch N1 Implementer"`, `Model` enrutado según `model_profile`) instruyéndolo a procesar las issues en secuencia estricta:
      1. Por cada issue `#<id>` en orden: verificar `pm-agent gate <repo_or_path> --stage pre-task` (desde la 2.ª issue), ejecutar `issue-driven-workflow` (Pasos 1 a 6) sobre `<feat|fix>/issue-<id>-<slug>` creada desde `origin/dev`, verificar `tests` + `linter` + `git diff --stat` al 100%, abrir PR hacia `dev` con `Closes #<id>` y sección `### Verificación`.
-     2. Si cumple *Fast-Path `N1`* (`<= 5` archivos y `<= 200` líneas fuera de `tests/`/`docs/`), ejecutar `pm-agent land <repo_or_path> --issue <id> --pr <pr_id>` antes de pasar a la siguiente issue del grupo; si excede el umbral `N1`, detenerse en ese PR y reportar `<pr_id>` al PM para auditoría obligatoria con `bounded-reviewer`.
+     2. Si no involucra riesgo real ni pedido explícito de auditoría, ejecutar `pm-agent land <repo_or_path> --issue <id> --pr <pr_id>` antes de pasar a la siguiente issue del grupo; si la issue implica riesgo real (arquitectura, persistencia/esquemas, seguridad/protocolos) o auditoría solicitada por el Arquitecto, detenerse en ese PR y reportar `<pr_id>` al PM para auditoría obligatoria con `bounded-reviewer`.
      3. Al finalizar el grupo, reportar los `<pr_id>`, URLs y confirmación de `pm-agent land` de cada issue.
    - **Para `1` issue aislada (`N2`, `N1` no trivial o `/goal` de alto riesgo):** Invocar `invoke_subagent` (`TypeName: "bounded-implementer"`, `Role: "Issue #<id> Implementer"`, `Model` enrutado según `model_profile`) instruyéndolo a:
      1. Ejecutar `issue-driven-workflow` (Pasos 1 a 6) en `<repo_or_path>` sobre la rama `<feat|fix>/issue-<id>-<slug>` creada desde `origin/dev`.
      2. Si la Issue acordó un ADR en el Plan de Lote, registrarlo con `adr-manager` en `status: accepted` e incluir `# Ref: docs/adr/NNNN-...` (o equivalente del lenguaje).
      3. Verificar que `tests`, `linter` y `git diff --stat` pasen al 100%, hacer commit atómico, push y abrir el PR hacia `dev` con `Closes #<id>` (sin mergear).
      4. Reportar `<pr_id>`, URL del PR y confirmación de los checks locales (`tests` + `linter` + `git diff --stat`).
-3. **Verificación Pre-Merge (`Fast-Path N1` vs `pr-reviewer` Obligatorio en `N2` / `/goal`):**
-   - **Fast-Path `N1`:** Para Issues clasificadas como `N1` dentro de un lote (fuera de ejecuciones `/goal` de alto riesgo), si los checks locales (`tests` + `linter` + `git diff --stat`) pasaron al 100%, el PR incluye una sección `### Verificación` (o `## Verificación`) no vacía, los PRs `feat`/`fix` en repos con `tests/` tocan algún test o declaran `No-Test-Reason: <motivo>`, y el diff no supera el umbral `N1` (`<= 5` archivos y `<= 200` líneas cambiadas excluyendo tests/docs), **omitir el subagente `pr-reviewer`** y avanzar directo al paso 4 (`pm-agent land`). Si el diff excede `> 5` archivos o `> 200` líneas fuera de tests/docs, `pm-agent land` bloqueará el merge exigiendo ejecutar `pr-reviewer` primero.
-   - **Auditoría Obligatoria (`N2`, `N1` fuera de umbral y `/goal` de alto riesgo):** Invocar `invoke_subagent` (`TypeName: "bounded-reviewer"`, `Role: "PR #<pr_id> Staff Reviewer"`, `Model` enrutado según `model_profile` de la Issue) instruyéndolo a ejecutar `pr-reviewer` (`pr-review gather` + rúbrica Staff Engineer + `pr-review publish`) sobre `<pr_id>`.
+3. **Verificación Pre-Merge (`Fast-Path` vs `pr-reviewer` por Riesgo Real):**
+   - **Fast-Path por defecto (`N1` y `N2` mecánicas sin riesgo):** Si los checks locales (`tests` + `linter` + `git diff --stat`) pasaron al 100%, el PR incluye una sección `### Verificación` (o `## Verificación`) no vacía, y los PRs `feat`/`fix` en repos con `tests/` tocan algún test o declaran `No-Test-Reason: <motivo>`, **omitir el subagente `pr-reviewer`** y avanzar directo al paso 4 (`pm-agent land`) sin bloquear por conteo de archivos ni líneas.
+   - **Auditoría Obligatoria (Riesgo Real o Pedido Explícito del Arquitecto):** Invocar `invoke_subagent` (`TypeName: "bounded-reviewer"`, `Role: "PR #<pr_id> Staff Reviewer"`, `Model` enrutado según `model_profile` de la Issue) instruyéndolo a ejecutar `pr-reviewer` (`pr-review gather` + rúbrica Staff Engineer + `pr-review publish`) sobre `<pr_id>` **únicamente** cuando el cambio involucre riesgo real (arquitectura, persistencia/esquemas, seguridad o protocolos) o pedido explícito del Arquitecto.
      - **Si `REQUEST_CHANGES`:** Re-invocar corrección en la misma rama efímera (escalando `fast -> balanced` / `"pro"` si el subagente `fast` rebota y requiere remediación compleja) y re-auditar (máximo **2 ciclos**; si persiste un `BLOCKER` o conflicto con `docs/adr/`, detener el lote y escalar al Arquitecto).
      - **Si `APPROVE`:** Avanzar al paso 4 (`pm-agent land`).
 4. **Integración Atómica y Post-Merge Gate (`pm-agent land`):**
