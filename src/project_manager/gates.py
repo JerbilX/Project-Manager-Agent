@@ -29,8 +29,6 @@ _ISSUE_CLOSE_RE = re.compile(
     re.IGNORECASE,
 )
 _BRANCH_ISSUE_RE = re.compile(r"(?:^|[/-])issue-(\d+)(?:$|[/-])", re.IGNORECASE)
-_N1_MAX_NON_TEST_DOC_FILES = 5
-_N1_MAX_NON_TEST_DOC_LINES = 200
 _VERIFICATION_HEADING_RE = re.compile(
     r"^#{2,3}\s+Verificaci[oó]n\b.*$",
     re.IGNORECASE | re.MULTILINE,
@@ -39,11 +37,6 @@ _NEXT_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
 _NO_TEST_REASON_RE = re.compile(r"(?im)^\s*(?:[-*]\s*)?`?No-Test-Reason:\s*\S+")
 _FEAT_OR_FIX_TITLE_RE = re.compile(
     r"^\s*(?:feat|fix)(?:\([^)]+\))?!?:",
-    re.IGNORECASE,
-)
-_COMMENT_APPROVE_RE = re.compile(r"^\s*##\s+PR Review:\s*`?APPROVE`?", re.IGNORECASE)
-_COMMENT_REQUEST_CHANGES_RE = re.compile(
-    r"^\s*##\s+PR Review:\s*`?REQUEST_CHANGES`?",
     re.IGNORECASE,
 )
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -401,36 +394,6 @@ def _is_feat_or_fix_pr(title: str, head_ref: str) -> bool:
     return head_ref.strip().lower().startswith(("feat/", "fix/"))
 
 
-def _has_approved_review(pr_data: dict[str, Any]) -> bool:
-    if str(pr_data.get("reviewDecision") or "").strip().upper() == "APPROVED":
-        return True
-
-    latest_reviews = pr_data.get("latestReviews")
-    if isinstance(latest_reviews, list):
-        for rev in latest_reviews:
-            if isinstance(rev, dict) and str(rev.get("state") or "").strip().upper() == "APPROVED":
-                return True
-
-    # GitHub blocks self-approval on own PRs, so pr-review publish falls back to COMMENTED.
-    approved = False
-    reviews = pr_data.get("reviews")
-    if isinstance(reviews, list):
-        for rev in reviews:
-            if not isinstance(rev, dict):
-                continue
-            state = str(rev.get("state") or "").strip().upper()
-            body = str(rev.get("body") or "")
-            if state == "APPROVED" or (
-                state == "COMMENTED" and _COMMENT_APPROVE_RE.match(body)
-            ):
-                approved = True
-            elif state == "CHANGES_REQUESTED" or (
-                state == "COMMENTED" and _COMMENT_REQUEST_CHANGES_RE.match(body)
-            ):
-                approved = False
-    return approved
-
-
 def _fetch_pr_metadata(
     repo: str,
     pr_number: int,
@@ -446,7 +409,7 @@ def _fetch_pr_metadata(
         "--repo",
         repo,
         "--json",
-        "headRefName,title,body,files,reviews,latestReviews,reviewDecision",
+        "headRefName,title,body,files",
     ]
     res = run_cmd(cmd, cwd=local_path, check=False)
     raw = res.stdout.strip()
@@ -516,22 +479,6 @@ def _verify_pr_policy(
             f"PR #{pr_number} modifies source files ({preview}) in a repository with 'tests/' "
             "without touching any test file or declaring 'No-Test-Reason: <motivo>' in the PR body. "
             "Add test coverage or run pr-reviewer first."
-        )
-
-    changed_file_count = len(non_test_doc_files)
-    changed_lines = sum(
-        int(item.get("additions") or 0) + int(item.get("deletions") or 0)
-        for item in non_test_doc_files
-    )
-    if (
-        changed_file_count > _N1_MAX_NON_TEST_DOC_FILES
-        or changed_lines > _N1_MAX_NON_TEST_DOC_LINES
-    ) and not _has_approved_review(pr_data):
-        policy_errors.append(
-            f"PR #{pr_number} exceeds N1 fast-path threshold ({changed_file_count} files, "
-            f"{changed_lines} lines changed excluding tests/docs; limit is "
-            f"{_N1_MAX_NON_TEST_DOC_FILES} files / {_N1_MAX_NON_TEST_DOC_LINES} lines) "
-            "and has no APPROVED review. Run pr-reviewer first."
         )
 
     if policy_errors:

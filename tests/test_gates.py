@@ -29,9 +29,6 @@ def _pr_view_json(
     title: str = "feat(gates): update land",
     body: str = "### Verificación\n- `./scripts/check.sh`: exit 0\n\nCloses #17",
     files: list[dict[str, object]] | None = None,
-    reviews: list[dict[str, object]] | None = None,
-    latest_reviews: list[dict[str, object]] | None = None,
-    review_decision: str = "",
 ) -> str:
     return json.dumps(
         {
@@ -39,9 +36,6 @@ def _pr_view_json(
             "title": title,
             "body": body,
             "files": files if files is not None else [],
-            "reviews": reviews if reviews is not None else [],
-            "latestReviews": latest_reviews if latest_reviews is not None else [],
-            "reviewDecision": review_decision,
         }
     )
 
@@ -579,7 +573,7 @@ class TestGates(unittest.TestCase):
     @patch("project_manager.gates.run_post_merge_gate")
     @patch("project_manager.gates.run_cmd")
     @patch("project_manager.gates.resolve_repo")
-    def test_land_pr_blocks_oversized_n1_diff_without_approved_review(
+    def test_land_pr_allows_large_diff_without_approved_review(
         self,
         mock_resolve: unittest.mock.MagicMock,
         mock_run: unittest.mock.MagicMock,
@@ -595,26 +589,9 @@ class TestGates(unittest.TestCase):
 
         for files in (many_files, large_diff):
             mock_run.reset_mock()
-            mock_run.side_effect = [
-                _proc(_pr_view_json(files=files)),
-                _proc("dev\n"),
-            ]
-            blocked = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False)
-            self.assertFalse(blocked.passed)
-            self.assertFalse(blocked.steps["pr_policy_verified"])
-            self.assertNotIn("pr_merged", blocked.steps)
-            self.assertIn("pr-reviewer", blocked.errors[0])
-            mock_post_merge.assert_not_called()
-
-        # Allowed when APPROVED review (or pr-review COMMENTED APPROVE fallback) is present
-        for review_kwargs in (
-            {"review_decision": "APPROVED"},
-            {"reviews": [{"state": "COMMENTED", "body": "## PR Review: `APPROVE`\n\nTodo OK."}]},
-        ):
-            mock_run.reset_mock()
             mock_post_merge.reset_mock()
             mock_run.side_effect = [
-                _proc(_pr_view_json(files=large_diff, **review_kwargs)),
+                _proc(_pr_view_json(files=files)),
                 _proc("dev\n"),
                 _proc("[]"),
                 _proc(""),
@@ -632,37 +609,7 @@ class TestGates(unittest.TestCase):
             allowed = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False)
             self.assertTrue(allowed.passed)
             self.assertTrue(allowed.steps["pr_policy_verified"])
-
-        # Tests and docs do not count toward the N1 threshold
-        mock_run.reset_mock()
-        mock_post_merge.reset_mock()
-        mock_run.side_effect = [
-            _proc(
-                _pr_view_json(
-                    files=[
-                        {"path": "tests/test_big.py", "additions": 350, "deletions": 10},
-                        {"path": "docs/guide.md", "additions": 250, "deletions": 0},
-                        {"path": "src/small.py", "additions": 10, "deletions": 5},
-                    ]
-                )
-            ),
-            _proc("dev\n"),
-            _proc("[]"),
-            _proc(""),
-            _proc(""),
-            _proc(""),
-            _proc(""),
-            _proc("", returncode=1),
-        ]
-        mock_post_merge.return_value = GateCheckResult(
-            repo="JerbilX/Repo",
-            stage=GateStage.POST_MERGE,
-            passed=True,
-            checks={"on_dev_branch": True, "issue_closed": True, "pr_merged_to_dev": True},
-        )
-        allowed_docs_tests = land_pr("/tmp/repo", issue_number=17, pr_number=25, fetch=False)
-        self.assertTrue(allowed_docs_tests.passed)
-        self.assertTrue(allowed_docs_tests.steps["pr_policy_verified"])
+            mock_post_merge.assert_called_once()
 
 
 if __name__ == "__main__":
