@@ -2,12 +2,14 @@
 name: project-manager
 description: >-
   Orchestrate batches of GitHub Issues end-to-end on `dev` using deterministic
-  Git/GitHub gates (`pm-agent`), front-loaded architectural triage, context-isolated
-  implementation subagents (`issue-driven-workflow`), fast-path or clean-context
-  PR audits (`pr-reviewer` for high-risk changes or explicit Architect request) with `pm-agent land` to `dev`,
-  and an end-of-batch quality gate (`codebase-auditor`). ACTIVATE when asked to
-  execute a batch/sprint of GitHub Issues, plan and run multiple backlog tickets
-  sequentially, or coordinate automated delivery across a repository backlog.
+  Git/GitHub gates (`pm-agent`), front-loaded architectural triage, per-Issue
+  implementation delegated to OpenCode (`opencode-delegate`, ADR-0003) with a
+  human-gated fallback to context-isolated `bounded-implementer` subagents, fast-path
+  or clean-context PR audits (`pr-reviewer` for high-risk changes or explicit Architect request)
+  with `pm-agent land` to `dev`, and an end-of-batch quality gate (`codebase-auditor`).
+  ACTIVATE when asked to execute a batch/sprint of GitHub Issues, plan and run
+  multiple backlog tickets sequentially, or coordinate automated delivery across a
+  repository backlog.
 ---
 
 # Project-Manager-Agent (`pm-agent`)
@@ -24,20 +26,27 @@ CLI: `pm-agent` en `$PATH` (fallback: `PYTHONPATH="$HOME/Proyectos-IA-V3/Project
 4. **Presentar plan al Arquitecto:** resumen funcional por grupo (**sin `#issue`/`#PR`**), mayor modelo UI del grupo, modo recomendado, decisiones ADR pendientes y opciones numeradas (`1, 2, 3...`). Aguardar elección.
    - Si elige `Directo en chat`: ofrecer resolver *inline* (`issue-driven-workflow`) **y** entregar prompt copiable para chat nuevo limpio (`<repo_or_path>`, `#id` en `recommended_order`, ejecutar `issue-driven-workflow` sin PM).
 
-## Fase 2: Ejecución Secuencial (`gate` + Subagentes + `land`)
-- **Definir subagentes una vez** (`define_subagent`, prohibido `TypeName: "self"`):
-  - `bounded-implementer` (`EnableWriteTools: true`, `EnableSubagentTools: false`, `EnableMCPTools: false` salvo MCP explícito).
-  - `bounded-reviewer` (`EnableWriteTools: true`, `EnableSubagentTools: false`, `EnableMCPTools: false`).
+## Fase 2: Ejecución Secuencial (`gate` + `opencode-delegate` + `land`)
+- **Subagentes (`define_subagent`, prohibido `TypeName: "self"`):**
+  - `bounded-reviewer` definido una vez (`EnableWriteTools: true`, `EnableSubagentTools: false`, `EnableMCPTools: false`).
+  - `bounded-implementer` definido/invocado perezosamente solo si el Gate Humano autoriza `Continuar` (`EnableWriteTools: true`, `EnableSubagentTools: false`, `EnableMCPTools: false` salvo MCP explícito).
 - **Enrutamiento `Model`:** `fast` -> `"flash"` (o `"inherit"` si ya corre en `fast`), `balanced` -> `"inherit"`, `deep` -> `"pro"` (o `"inherit"` si ya corre en `deep`); prohibido `Orchestrator`.
-- **Briefing y delegación:** pasar cuerpo/resumen de `/tmp/pm_inspect.json`, `file_collisions` y comando check (sin `gh issue view` ni exploración extra):
+- **Implementador primario por Issue — `opencode-delegate` (ADR-0003):**
   - 1 `N1` trivial (`<= 5–6` turnos): *inline*.
-  - 2–4 `N1` cohesivas: 1 `bounded-implementer` secuencial (rama efímera + PR `Closes #<id>` + `pm-agent land` por issue; detener en PR si hay riesgo real).
-  - `N2` / `N1` no trivial / `/goal`: `1 subagente = 1 issue`.
+  - Resto (`N2`, `N1` no trivial, `/goal`, lote de 2–4 `N1` cohesivas): 1 Issue = 1 sesión OpenCode `dev`; `analyst` (solo lectura) opcional en `N2` o alcance difuso.
+  - Orden de 4 bloques con resumen/criterios de `/tmp/pm_inspect.json`, `file_collisions`, ADRs aplicables y comando check; sin `gh issue view`, exploración extra ni `--model`.
+  - Mientras OpenCode corre: exclusión mutua, el PM no edita archivos del repositorio.
 - **Ciclo por Issue:**
   1. `pm-agent gate <repo_or_path> --stage pre-task` (exit `0`).
-  2. Ejecutar `issue-driven-workflow` Pasos 1–6 (ADR `accepted` si aplica) -> PR a `dev` con `### Verificación` y test (o `No-Test-Reason:`).
-  3. Pre-merge: *Fast-Path* por defecto (checks 100% + `### Verificación` + test o `No-Test-Reason:` -> omitir `pr-reviewer`). Invocar `bounded-reviewer` (`pr-reviewer`) solo ante riesgo real (arquitectura, persistencia/esquemas, seguridad/protocolos) o pedido explícito, con paridad estricta al `**Model:**` de la Issue (`"flash"` si es `fast`, `"inherit"`/`"pro"` solo si es `balanced`/`deep`, sin heredar un modelo superior de la UI). Ante `REQUEST_CHANGES`, reutilizar el mismo `bounded-reviewer` (`conversationId`) vía `send_message` para verificar el commit delta y estado de checks (máx 2 ciclos; escalar modelo únicamente si rebota en un segundo ciclo).
-  4. `pm-agent land <repo_or_path> --issue <id> --pr <pr_id> [--wait]` (`--wait` si existe `.github/workflows/check.yml`).
+  2. Crear rama efímera desde `origin/dev` (`<feat|fix>/issue-<id>-<slug>`); aplicar `adr-manager` si es `N2` con impacto arquitectónico.
+  3. Verificar `command -v opencode` y privacidad (repo público o acuerdo explícito del Arquitecto si es privado).
+  4. `opencode run --standalone --agent dev --title "Issue #<id>" "<orden de 4 bloques>"` (`analyst` previo opcional en `N2` o alcance difuso).
+  5. Verificación independiente: `git status`/`git diff` y checks locales; hasta 3 rondas con `--session <ses_id>` (ID `ses_...` obtenido con `opencode --standalone session list`).
+  6. Veredicto: `gh issue comment` con `### Veredicto de Delegación (OpenCode)` (llamada de red pura, sin encadenar `&&`/`;`/`||`).
+  7. `commit`, `push` y PR hacia `dev` (`issue-driven-workflow`, `Closes #<id>`) con `### Verificación` y test (o `No-Test-Reason:`).
+- **Gate Humano y Fallback (ADR-0003):** si `opencode` no está disponible, falla (error CLI, cuota/rate-limit o bloqueo) o agota las 3 rondas, el PM **no toma el control en silencio**: pausa, reporta motivo + `git diff --stat` + último error y presenta `Continuar` / `Esperar` / `Frenar`. Solo ante `Continuar`, define/invoca perezosamente `bounded-implementer` (enrutado según `model_profile`, sin `Orchestrator`) para aislar el contexto del PM y registra `Tomado por Antigravity (autorizado)` en el veredicto.
+- **Pre-merge:** *Fast-Path* por defecto (checks 100% + `### Verificación` + test o `No-Test-Reason:` -> omitir `pr-reviewer`). Invocar `bounded-reviewer` (`pr-reviewer`) solo ante riesgo real (arquitectura, persistencia/esquemas, seguridad/protocolos) o pedido explícito, con paridad estricta al `**Model:**` de la Issue (`"flash"` si es `fast`, `"inherit"`/`"pro"` solo si es `balanced`/`deep`, sin heredar un modelo superior de la UI). Ante `REQUEST_CHANGES`, reutilizar la misma sesión `--session <ses_id>` de OpenCode (o `bounded-implementer` si ya operaba en fallback) y re-auditar con el mismo `bounded-reviewer` (`conversationId`) vía `send_message` (máx 2 ciclos; escalar modelo únicamente si rebota en un segundo ciclo).
+- **Land:** `pm-agent land <repo_or_path> --issue <id> --pr <pr_id> [--wait]` (`--wait` si existe `.github/workflows/check.yml`).
 
 ## Fase 3: Cierre y Quality Gate
 1. Si hay al menos una `N2` o pedido explícito: `codebase-audit scan <repo_path> --run-checks --out /tmp/pm_batch_audit.json` (omitir en 100% `N1`; no re-correr checks manualmente).
