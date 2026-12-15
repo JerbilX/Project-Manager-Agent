@@ -254,6 +254,7 @@ class TestCLI(unittest.TestCase):
                     ceremony=CeremonyLevel.N2,
                     body="body",
                     rendered_body="rendered",
+                    milestone="v0.2.0",
                 )
             ],
         )
@@ -269,6 +270,7 @@ class TestCLI(unittest.TestCase):
         payload = json.loads(out_buf.getvalue())
         self.assertTrue(payload["dry_run"])
         self.assertEqual(payload["topological_order"], ["T1"])
+        self.assertEqual(payload["items"][0]["milestone"], "v0.2.0")
 
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "created.json"
