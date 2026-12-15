@@ -16,7 +16,10 @@ from project_manager.inspector import (
     collect_batch_issues,
     collect_git_workspace_status,
     collect_governance_docs,
+    collect_open_milestones,
+    collect_roadmap,
     detect_file_collisions,
+    extract_markdown_headings,
     inspect_batch,
     parse_ceremony_header,
     parse_github_repo_from_remote,
@@ -27,7 +30,7 @@ from project_manager.inspector import (
     resolve_repo,
     should_include_adr,
 )
-from project_manager.models import BatchIssue, CeremonyLevel, ModelProfile
+from project_manager.models import BatchIssue, CeremonyLevel, MilestoneInfo, ModelProfile
 
 
 def _proc(stdout: str = "", returncode: int = 0, stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -310,9 +313,24 @@ class TestInspectorCollection(unittest.TestCase):
                     ]
                 )
             ),  # gh pr list
+            _proc(
+                json.dumps(
+                    [
+                        {
+                            "number": 3,
+                            "title": "v0.2.0",
+                            "description": "Roadmap foundations",
+                            "open_issues": 4,
+                            "closed_issues": 2,
+                        }
+                    ]
+                )
+            ),  # gh api milestones
             _proc("", returncode=1),  # remote CONTRIBUTING.md
             _proc("", returncode=1),  # remote .agents/rules
             _proc("", returncode=1),  # remote docs/adr
+            _proc("", returncode=1),  # remote docs/ROADMAP.md
+            _proc("", returncode=1),  # remote ROADMAP.md
         ]
         bundle = inspect_batch("JerbilX/Project-Manager-Agent", fetch=False)
         self.assertEqual(bundle.repo, "JerbilX/Project-Manager-Agent")
@@ -325,10 +343,70 @@ class TestInspectorCollection(unittest.TestCase):
         self.assertEqual(serialized_issue["recommended_model"], "Gemini 4 Hydrogen Medium")
         self.assertEqual(len(bundle.open_prs), 1)
         self.assertEqual(bundle.open_prs[0].number, 5)
+        self.assertEqual(
+            bundle.milestones,
+            [
+                MilestoneInfo(
+                    number=3,
+                    title="v0.2.0",
+                    description="Roadmap foundations",
+                    open_issues=4,
+                    closed_issues=2,
+                )
+            ],
+        )
+        self.assertIsNone(bundle.roadmap_path)
+        self.assertEqual(bundle.roadmap_headings, [])
         self.assertEqual(bundle.recommended_order, [2])
         self.assertEqual(bundle.adr_review_issues, [])
         self.assertEqual(bundle.file_collisions, {})
         self.assertEqual(bundle.dependency_cycles, [])
+
+    @patch("project_manager.inspector.run_cmd")
+    def test_collect_open_milestones_parses_and_sorts(self, mock_run: unittest.mock.MagicMock) -> None:
+        mock_run.return_value = _proc(
+            json.dumps(
+                [
+                    {"number": 2, "title": "v0.2.0", "description": None, "open_issues": 1, "closed_issues": 0},
+                    {"number": 1, "title": "v0.1.0", "description": "Base", "open_issues": 0, "closed_issues": 3},
+                ]
+            )
+        )
+        milestones = collect_open_milestones("JerbilX/Repo")
+        self.assertEqual([m.number for m in milestones], [1, 2])
+        self.assertEqual(milestones[0].description, "Base")
+        self.assertEqual(milestones[1].description, "")
+        self.assertEqual(mock_run.call_args.args[0], ["gh", "api", "repos/JerbilX/Repo/milestones?state=open"])
+
+        mock_run.return_value = _proc("", returncode=1)
+        self.assertEqual(collect_open_milestones("JerbilX/Repo"), [])
+
+    def test_collect_roadmap_local_paths_and_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(collect_roadmap("JerbilX/Repo", root), (None, ""))
+
+            (root / "ROADMAP.md").write_text("# Fallback\n", encoding="utf-8")
+            self.assertEqual(collect_roadmap("JerbilX/Repo", root), ("ROADMAP.md", "# Fallback\n"))
+
+            docs_dir = root / "docs"
+            docs_dir.mkdir()
+            roadmap_text = (
+                "# Roadmap\n\n"
+                "## Hito 1: Inspección\n"
+                "Detalle\n"
+                "### Entregables\n"
+                "```markdown\n## No heading\n```\n"
+                "## Hito 2: Delegación\n"
+            )
+            (docs_dir / "ROADMAP.md").write_text(roadmap_text, encoding="utf-8")
+            path, content = collect_roadmap("JerbilX/Repo", root)
+            self.assertEqual(path, "docs/ROADMAP.md")
+            self.assertEqual(content, roadmap_text)
+            self.assertEqual(
+                extract_markdown_headings(content),
+                ["Roadmap", "Hito 1: Inspección", "Entregables", "Hito 2: Delegación"],
+            )
 
 
 class TestBatchPlanning(unittest.TestCase):
@@ -407,7 +485,9 @@ class TestBatchPlanning(unittest.TestCase):
         plan = plan_batch_execution(issues)
         self.assertEqual(plan.file_collisions, collisions)
 
+    @patch("project_manager.inspector.collect_roadmap")
     @patch("project_manager.inspector.collect_governance_docs")
+    @patch("project_manager.inspector.collect_open_milestones")
     @patch("project_manager.inspector.collect_open_prs")
     @patch("project_manager.inspector.collect_batch_issues")
     @patch("project_manager.inspector.collect_git_workspace_status")
@@ -418,10 +498,14 @@ class TestBatchPlanning(unittest.TestCase):
         mock_git: unittest.mock.MagicMock,
         mock_issues: unittest.mock.MagicMock,
         mock_prs: unittest.mock.MagicMock,
+        mock_milestones: unittest.mock.MagicMock,
         mock_gov: unittest.mock.MagicMock,
+        mock_roadmap: unittest.mock.MagicMock,
     ) -> None:
         mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
         mock_git.return_value = None
+        mock_milestones.return_value = []
+        mock_roadmap.return_value = (None, "")
         long_body = "Detalle extenso de la tarea. " * 20
         mock_issues.return_value = [
             BatchIssue(
@@ -461,6 +545,50 @@ class TestBatchPlanning(unittest.TestCase):
         self.assertEqual(bundle.issues[1].body, "Cuerpo corto.")
         self.assertTrue(bundle.governance_docs["CONTRIBUTING.md"].startswith("[omitted in compact mode,"))
         self.assertTrue(bundle.governance_docs["docs/adr/0001.md"].startswith("[omitted in compact mode,"))
+
+    @patch("project_manager.inspector.collect_roadmap")
+    @patch("project_manager.inspector.collect_governance_docs")
+    @patch("project_manager.inspector.collect_open_milestones")
+    @patch("project_manager.inspector.collect_open_prs")
+    @patch("project_manager.inspector.collect_batch_issues")
+    @patch("project_manager.inspector.collect_git_workspace_status")
+    @patch("project_manager.inspector.resolve_repo")
+    def test_inspect_batch_empty_issues_exposes_milestones_and_roadmap_headings(
+        self,
+        mock_resolve: unittest.mock.MagicMock,
+        mock_git: unittest.mock.MagicMock,
+        mock_issues: unittest.mock.MagicMock,
+        mock_prs: unittest.mock.MagicMock,
+        mock_milestones: unittest.mock.MagicMock,
+        mock_gov: unittest.mock.MagicMock,
+        mock_roadmap: unittest.mock.MagicMock,
+    ) -> None:
+        mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
+        mock_git.return_value = None
+        mock_issues.return_value = []
+        mock_prs.return_value = []
+        mock_milestones.return_value = [
+            MilestoneInfo(
+                number=1,
+                title="v0.1.0",
+                description="Base",
+                open_issues=0,
+                closed_issues=5,
+            )
+        ]
+        mock_gov.return_value = {}
+        mock_roadmap.return_value = ("docs/ROADMAP.md", "# Roadmap\n## Hito 1\n## Hito 2\n")
+
+        bundle = inspect_batch("/tmp/repo", fetch=False, compact=True)
+        payload = bundle.to_dict()
+        self.assertEqual(bundle.roadmap_path, "docs/ROADMAP.md")
+        self.assertEqual(bundle.roadmap_headings, ["Roadmap", "Hito 1", "Hito 2"])
+        self.assertEqual(payload["roadmap_path"], "docs/ROADMAP.md")
+        self.assertEqual(payload["roadmap_headings"], ["Roadmap", "Hito 1", "Hito 2"])
+        self.assertEqual(payload["milestones"][0]["number"], 1)
+        self.assertEqual(payload["milestones"][0]["title"], "v0.1.0")
+        self.assertEqual(payload["milestones"][0]["open_issues"], 0)
+        self.assertEqual(payload["milestones"][0]["closed_issues"], 5)
 
 
 if __name__ == "__main__":

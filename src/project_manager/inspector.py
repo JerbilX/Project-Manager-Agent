@@ -19,11 +19,14 @@ from project_manager.models import (
     BatchIssue,
     CeremonyLevel,
     GitWorkspaceStatus,
+    MilestoneInfo,
     ModelProfile,
     OpenPRInfo,
 )
 
 _REMOTE_RE = re.compile(r"(?:github\.com[:/])([^/]+/[^/]+?)(?:\.git)?/?$")
+_ROADMAP_REL_PATHS: tuple[str, str] = ("docs/ROADMAP.md", "ROADMAP.md")
+_MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FILE_PATH_RE = re.compile(
     r"(?:`|\b)((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]+|"
@@ -449,6 +452,61 @@ def collect_open_prs(repo: str) -> list[OpenPRInfo]:
     ]
 
 
+def collect_open_milestones(repo: str) -> list[MilestoneInfo]:
+    """Collect open GitHub Milestones in the repository ordered by number."""
+    res = run_cmd(["gh", "api", f"repos/{repo}/milestones?state=open"], check=False)
+    if res.returncode != 0 or not res.stdout.strip():
+        return []
+    try:
+        raw_milestones = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(raw_milestones, list):
+        return []
+    milestones = [
+        MilestoneInfo(
+            number=int(item["number"]),
+            title=item.get("title", "") or "",
+            description=item.get("description", "") or "",
+            open_issues=int(item.get("open_issues", 0) or 0),
+            closed_issues=int(item.get("closed_issues", 0) or 0),
+        )
+        for item in raw_milestones
+    ]
+    milestones.sort(key=lambda item: item.number)
+    return milestones
+
+
+def extract_markdown_headings(text: str) -> list[str]:
+    """Extract non-fenced Markdown heading texts as a shallow roadmap outline."""
+    headings: list[str] = []
+    for line in _iter_non_fenced_lines(text):
+        match = _MARKDOWN_HEADING_RE.match(line)
+        if match:
+            headings.append(match.group(1).strip())
+    return headings
+
+
+def collect_roadmap(
+    repo: str,
+    local_path: Path | None,
+    ref: str = "dev",
+) -> tuple[str | None, str]:
+    """Return `(roadmap_path, content)` for `docs/ROADMAP.md` with `ROADMAP.md` fallback."""
+    if local_path is not None:
+        for rel_path in _ROADMAP_REL_PATHS:
+            target = local_path / rel_path
+            if target.is_file():
+                return rel_path, target.read_text(encoding="utf-8", errors="replace")
+        return None, ""
+
+    for rel_path in _ROADMAP_REL_PATHS:
+        fetched = _read_remote_file_or_dir(repo, rel_path, ref)
+        if rel_path in fetched:
+            return rel_path, fetched[rel_path]
+    return None, ""
+
+
 def should_include_adr(content: str) -> bool:
     """Include ADRs unless explicitly marked rejected or superseded in frontmatter."""
     if not content.startswith("---"):
@@ -678,7 +736,12 @@ def inspect_batch(
     git_status = collect_git_workspace_status(local_path, fetch=fetch) if local_path else None
     issues = collect_batch_issues(repo, issue_numbers=issue_numbers, label=label, limit=limit)
     open_prs = collect_open_prs(repo)
+    milestones = collect_open_milestones(repo)
     governance_docs = collect_governance_docs(repo, local_path)
+    roadmap_path, roadmap_content = collect_roadmap(repo, local_path)
+    roadmap_headings = (
+        extract_markdown_headings(roadmap_content) if not issues and roadmap_content else []
+    )
     plan = plan_batch_execution(issues)
 
     if compact:
@@ -695,6 +758,9 @@ def inspect_batch(
         git_status=git_status,
         issues=issues,
         open_prs=open_prs,
+        milestones=milestones,
+        roadmap_path=roadmap_path,
+        roadmap_headings=roadmap_headings,
         governance_docs=governance_docs,
         recommended_order=plan.recommended_order,
         adr_review_issues=plan.adr_review_issues,
