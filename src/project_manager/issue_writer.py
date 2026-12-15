@@ -103,12 +103,15 @@ def create_github_issue(
     labels: Sequence[str],
     context_id: str,
     *,
+    milestone: str | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = run_cmd,
 ) -> tuple[int, str]:
     """Create a GitHub issue via `gh issue create` and return `(issue_number, issue_url)`."""
     cmd = ["gh", "issue", "create", "--repo", repo, "--title", title, "--body", body]
     for label in labels:
         cmd.extend(["--label", label])
+    if milestone is not None:
+        cmd.extend(["--milestone", milestone])
 
     proc = runner(cmd)
     return parse_created_issue_output(proc.stdout, context_id)

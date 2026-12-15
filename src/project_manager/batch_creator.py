@@ -40,9 +40,9 @@ _REQUIRED_N2_HEADINGS: tuple[str, ...] = (
     "### Objetivos Técnicos",
     "### Criterios de Aceptación",
 )
-_ALLOWED_ROOT_KEYS: frozenset[str] = frozenset({"epic", "summary", "issues"})
+_ALLOWED_ROOT_KEYS: frozenset[str] = frozenset({"epic", "summary", "issues", "milestone"})
 _ALLOWED_ITEM_KEYS: frozenset[str] = frozenset(
-    {"key", "title", "ceremony", "body", "labels", "depends_on_keys"}
+    {"key", "title", "ceremony", "body", "labels", "depends_on_keys", "milestone"}
 )
 
 
@@ -61,6 +61,7 @@ class _ValidatedSpecItem:
     body: str
     labels: list[str]
     depends_on_keys: list[str]
+    milestone: str | None = None
 
 
 def _reject_unknown_keys(
@@ -116,6 +117,17 @@ def _validate_str_list(
     return result
 
 
+def _validate_milestone(value: Any, context: str) -> str | None:
+    """Validate an optional milestone title, returning `None` when the property is absent."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise BatchCreateError(
+            f"Invalid 'milestone' in {context}: expected non-empty string."
+        )
+    return value.strip()
+
+
 def _validate_conventional_title(raw_title: Any, key: str) -> str:
     """Validate a single-line Conventional Commits issue title."""
     title = _require_non_empty_str(raw_title, "title", f"item '{key}'")
@@ -150,7 +162,12 @@ def _validate_n2_headings(body: str, key: str) -> None:
         )
 
 
-def _parse_spec_item(raw_item: Any, idx: int, seen_keys: set[str]) -> _ValidatedSpecItem:
+def _parse_spec_item(
+    raw_item: Any,
+    idx: int,
+    seen_keys: set[str],
+    default_milestone: str | None,
+) -> _ValidatedSpecItem:
     """Validate a single raw dictionary item from `batch_spec.json`."""
     if not isinstance(raw_item, dict):
         raise BatchCreateError(f"Batch spec item at index {idx} must be a JSON object.")
@@ -190,6 +207,7 @@ def _parse_spec_item(raw_item: Any, idx: int, seen_keys: set[str]) -> _Validated
         f"item '{key}'",
         reject_blank_entries=True,
     )
+    item_milestone = _validate_milestone(raw_item.get("milestone"), f"item '{key}'")
 
     return _ValidatedSpecItem(
         spec_index=idx,
@@ -199,6 +217,7 @@ def _parse_spec_item(raw_item: Any, idx: int, seen_keys: set[str]) -> _Validated
         body=body,
         labels=labels,
         depends_on_keys=depends_on_keys,
+        milestone=item_milestone if item_milestone is not None else default_milestone,
     )
 
 
@@ -265,12 +284,14 @@ def load_and_validate_batch_spec(spec_path: str | Path) -> tuple[str, list[_Vali
         raise BatchCreateError(f"Invalid JSON in batch spec '{spec_path}': {exc}") from exc
 
     epic = ""
+    root_milestone: str | None = None
     if isinstance(payload, dict):
         _reject_unknown_keys(payload, _ALLOWED_ROOT_KEYS, "batch spec root")
         raw_epic = payload.get("epic", payload.get("summary", ""))
         if raw_epic is not None and not isinstance(raw_epic, str):
             raise BatchCreateError("Invalid 'epic' field in batch spec: expected string.")
         epic = (raw_epic or "").strip()
+        root_milestone = _validate_milestone(payload.get("milestone"), "batch spec root")
         raw_issues = payload.get("issues")
         if not isinstance(raw_issues, list):
             raise BatchCreateError("Batch spec object must contain an 'issues' list.")
@@ -283,7 +304,10 @@ def load_and_validate_batch_spec(spec_path: str | Path) -> tuple[str, list[_Vali
         raise BatchCreateError("Batch spec must contain at least one issue item.")
 
     seen_keys: set[str] = set()
-    parsed_items = [_parse_spec_item(raw_item, idx, seen_keys) for idx, raw_item in enumerate(raw_issues)]
+    parsed_items = [
+        _parse_spec_item(raw_item, idx, seen_keys, root_milestone)
+        for idx, raw_item in enumerate(raw_issues)
+    ]
     ordered_items = _topological_sort_spec_items(parsed_items)
     return epic, ordered_items
 
@@ -365,6 +389,7 @@ def _materialize_item(
             body=spec.body,
             rendered_body=rendered_body,
             labels=spec.labels,
+            milestone=spec.milestone,
             depends_on_keys=spec.depends_on_keys,
             depends_on_issues=external_deps,
             requires_adr_review=requires_adr,
@@ -384,6 +409,7 @@ def _materialize_item(
             rendered_body,
             spec.labels,
             spec.key,
+            milestone=spec.milestone,
             runner=run_cmd,
         )
     except InspectorError as exc:
@@ -401,6 +427,7 @@ def _materialize_item(
         body=spec.body,
         rendered_body=rendered_body,
         labels=spec.labels,
+        milestone=spec.milestone,
         depends_on_keys=spec.depends_on_keys,
         depends_on_issues=combined_deps,
         requires_adr_review=requires_adr,

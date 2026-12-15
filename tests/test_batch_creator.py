@@ -196,6 +196,53 @@ class TestBatchSpecValidation(unittest.TestCase):
             with self.assertRaisesRegex(BatchCreateError, "Conflicting ceremony"):
                 load_and_validate_batch_spec(self._write_spec(tmp, conflicting_header))
 
+    def test_milestone_root_item_precedence_and_validation(self) -> None:
+        base_item = {
+            "key": "T1",
+            "title": "fix(cli): ajuste",
+            "ceremony": "N1",
+            "body": "Cambio puntual.",
+        }
+        override_item = {
+            "key": "T2",
+            "title": "fix(cli): override",
+            "ceremony": "N1",
+            "body": "Otro cambio.",
+            "milestone": "v0.3.0",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root_only = {"epic": "X", "milestone": "v0.2.0", "issues": [base_item]}
+            _, ordered_root = load_and_validate_batch_spec(self._write_spec(tmp, root_only))
+            self.assertEqual(ordered_root[0].milestone, "v0.2.0")
+
+            root_and_override = {
+                "epic": "X",
+                "milestone": "v0.2.0",
+                "issues": [base_item, override_item],
+            }
+            _, ordered_override = load_and_validate_batch_spec(
+                self._write_spec(tmp, root_and_override)
+            )
+            self.assertEqual(
+                [item.milestone for item in ordered_override], ["v0.2.0", "v0.3.0"]
+            )
+
+            item_only = [dict(base_item, milestone="v0.4.0")]
+            _, ordered_item_only = load_and_validate_batch_spec(self._write_spec(tmp, item_only))
+            self.assertEqual(ordered_item_only[0].milestone, "v0.4.0")
+
+            _, ordered_absent = load_and_validate_batch_spec(self._write_spec(tmp, [base_item]))
+            self.assertIsNone(ordered_absent[0].milestone)
+
+            for bad_milestone in (10, "", "   ", ["v1.0.0"]):
+                bad_root = {"epic": "X", "milestone": bad_milestone, "issues": [base_item]}
+                with self.assertRaisesRegex(BatchCreateError, "Invalid 'milestone' in batch spec root"):
+                    load_and_validate_batch_spec(self._write_spec(tmp, bad_root))
+
+                bad_item = [dict(base_item, milestone=bad_milestone)]
+                with self.assertRaisesRegex(BatchCreateError, "Invalid 'milestone' in item 'T1'"):
+                    load_and_validate_batch_spec(self._write_spec(tmp, bad_item))
+
     def test_dag_rejects_unknown_keys_self_deps_and_cycles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             unknown_dep = [
@@ -339,6 +386,64 @@ class TestBatchCreatorExecution(unittest.TestCase):
         self.assertEqual(reconstructed[3].suggested_ceremony, CeremonyLevel.N1)
         self.assertEqual(reconstructed[3].model_profile, ModelProfile.DEEP)
         self.assertEqual(reconstructed_plan.recommended_order, [41, 42, 43, 44])
+
+    @patch("project_manager.batch_creator.run_cmd")
+    def test_confirm_passes_milestone_to_gh_issue_create(
+        self,
+        mock_run: unittest.mock.MagicMock,
+    ) -> None:
+        spec = {
+            "epic": "Epic con milestone",
+            "milestone": "v0.2.0",
+            "issues": [
+                {"key": "T1", "title": "fix(core): base", "ceremony": "N1", "body": "Raiz."},
+                {
+                    "key": "T2",
+                    "title": "fix(core): hija",
+                    "ceremony": "N1",
+                    "body": "Hija.",
+                    "depends_on_keys": ["T1"],
+                    "milestone": "v0.3.0",
+                },
+            ],
+        }
+        mock_run.side_effect = [
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="https://github.com/JerbilX/Repo/issues/8\n", stderr=""
+            ),
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="https://github.com/JerbilX/Repo/issues/9\n", stderr=""
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = create_batch_from_spec("JerbilX/Repo", self._write_spec(tmp, spec), confirm=True)
+
+        self.assertEqual([item.milestone for item in report.items], ["v0.2.0", "v0.3.0"])
+        root_cmd = mock_run.call_args_list[0].args[0]
+        override_cmd = mock_run.call_args_list[1].args[0]
+        self.assertEqual(root_cmd[root_cmd.index("--milestone") + 1], "v0.2.0")
+        self.assertEqual(override_cmd[override_cmd.index("--milestone") + 1], "v0.3.0")
+
+    @patch("project_manager.batch_creator.run_cmd")
+    def test_milestone_absent_omits_flag_from_gh_issue_create(
+        self,
+        mock_run: unittest.mock.MagicMock,
+    ) -> None:
+        spec = [
+            {"key": "T1", "title": "fix(core): sin milestone", "ceremony": "N1", "body": "Raiz."}
+        ]
+        mock_run.side_effect = [
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="https://github.com/JerbilX/Repo/issues/10\n", stderr=""
+            )
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = create_batch_from_spec("JerbilX/Repo", self._write_spec(tmp, spec), confirm=True)
+
+        self.assertIsNone(report.items[0].milestone)
+        self.assertNotIn("--milestone", mock_run.call_args_list[0].args[0])
 
     @patch("project_manager.batch_creator.run_cmd")
     def test_confirm_gh_failure_raises_batch_create_error(

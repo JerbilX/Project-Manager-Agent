@@ -242,6 +242,7 @@ class BatchCreateItem:
     body: str
     rendered_body: str
     labels: list[str] = field(default_factory=list)
+    milestone: str | None = None
     depends_on_keys: list[str] = field(default_factory=list)
     depends_on_issues: list[int] = field(default_factory=list)
     requires_adr_review: bool = False
