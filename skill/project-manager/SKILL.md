@@ -20,6 +20,7 @@ CLI: `pm-agent` en `$PATH` (fallback: `PYTHONPATH="$HOME/Proyectos-IA-V3/Project
 ## Fase 1: Triage y Plan Ejecutivo
 1. **Inspección compacta:** `pm-agent inspect <repo_or_path> --issues <id1,id2,...> --compact --out /tmp/pm_inspect.json` (omitir `--issues` con `--label <lbl>` o `"dame al PM"`).
 2. **Validar `/tmp/pm_inspect.json`:** consumir `recommended_order`, `adr_review_issues`, `file_collisions`, `dependency_cycles`, `model_profile` (`fast`|`balanced`|`deep`) y `recommended_model`. Validar `N1`/`N2`/`model_profile` si falta `**Model:**`. Si `dependency_cycles` no está vacío, escalar y detener.
+   - **Roadmap y Milestones (`references/special-modes.md`):** si no hay `roadmap_path` ni `milestones`, guiar para definir hitos, redactar `docs/ROADMAP.md` y crear Milestones; si hay roadmap pero `issues: []`, cruzar `milestones` + `roadmap_headings` y proponer desglosar el próximo hito pendiente con `pm-agent create-batch`.
 3. **Agrupar por dificultad** (menor a mayor, respetando `recommended_order`) y etiquetar modo recomendado:
    - `Ejecutar con PM`: 2–4 `N1` cohesivas o lotes `N2` (3+ / con dependencias o ADR).
    - `Directo en chat`: 1 `N1`, o 1–2 `N2` aisladas sin ADR complejo.
@@ -51,7 +52,8 @@ CLI: `pm-agent` en `$PATH` (fallback: `PYTHONPATH="$HOME/Proyectos-IA-V3/Project
 ## Fase 3: Cierre y Quality Gate
 1. Si hay al menos una `N2` o pedido explícito: `codebase-audit scan <repo_path> --run-checks --out /tmp/pm_batch_audit.json` (omitir en 100% `N1`; no re-correr checks manualmente).
 2. `pm-agent batch-summary <repo_or_path> --issues <id1,id2,...> --format markdown` y `rm -f /tmp/pm_inspect.json /tmp/pm_batch_audit.json`.
-3. Reportar entrega funcional en `dev` y hallazgos (sin saturar con IDs). Nunca promover `dev -> main` automáticamente.
+3. Verificar si el avance del lote requiere actualizar `docs/ROADMAP.md`; si aplica, proponer el ajuste en `dev` (`references/special-modes.md`).
+4. Reportar entrega funcional en `dev` y hallazgos (sin saturar con IDs). Nunca promover `dev -> main` automáticamente.
 
 ## Modos Especiales (`references/special-modes.md`)
 - **Épica / Idea (`create-batch`):** `pm-agent create-batch <repo_or_path> --spec /tmp/batch_spec.json --out /tmp/pm_epic_preview.json` (`--dry-run` default) -> aprobación -> `--confirm --out /tmp/pm_epic_created.json` -> limpiar y ejecutar Fases 2–3.

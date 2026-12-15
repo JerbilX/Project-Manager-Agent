@@ -1,5 +1,12 @@
 # Modos Especiales de `pm-agent`
 
+## Ciclo del Roadmap y Milestones
+`pm-agent inspect` expone `milestones` (`number`, `title`, `description`, `open_issues`, `closed_issues` de Milestones abiertos, también con `--compact`), `roadmap_path` (`docs/ROADMAP.md` con fallback `ROADMAP.md`, `null` si no existe) y `roadmap_headings` (encabezados del roadmap cuando `issues` está vacío).
+
+1. **Sin roadmap ni Milestones (`roadmap_path: null` y `milestones: []`):** guiar al Arquitecto para definir hitos, redactar `docs/ROADMAP.md` y crear los Milestones en GitHub; luego re-inspeccionar.
+2. **Roadmap sin Issues (`roadmap_path` presente e `issues: []`):** cruzar `milestones` (avance `open_issues`/`closed_issues`) con `roadmap_headings` para identificar el próximo hito pendiente y proponer desglosarlo con `pm-agent create-batch` (Modo Épica).
+3. **Cierre de lote (Fase 3):** verificar si el avance del lote requiere actualizar `docs/ROADMAP.md`; si aplica, proponer el ajuste en `dev` (nunca directo en `main`).
+
 ## Modo Épica / Idea (`pm-agent create-batch`)
 Para desglosar un requerimiento de alto nivel en múltiples GitHub Issues atómicas (ver `ADR-0002`):
 
