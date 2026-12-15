@@ -27,6 +27,7 @@ from project_manager.models import (
     GateStage,
     GitWorkspaceStatus,
     LandResult,
+    MilestoneInfo,
     ModelProfile,
 )
 
@@ -40,6 +41,17 @@ class TestCLI(unittest.TestCase):
             repo="JerbilX/Project-Manager-Agent",
             local_path="/tmp/repo",
             git_status=GitWorkspaceStatus(branch="dev", is_clean=True, synced_with_origin_dev=True),
+            milestones=[
+                MilestoneInfo(
+                    number=1,
+                    title="v0.1.0",
+                    description="Base",
+                    open_issues=2,
+                    closed_issues=3,
+                )
+            ],
+            roadmap_path="docs/ROADMAP.md",
+            roadmap_headings=["Roadmap", "Hito 1"],
         )
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "inspect.json"
@@ -55,6 +67,20 @@ class TestCLI(unittest.TestCase):
             )
             payload = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(payload["repo"], "JerbilX/Project-Manager-Agent")
+            self.assertEqual(payload["roadmap_path"], "docs/ROADMAP.md")
+            self.assertEqual(payload["roadmap_headings"], ["Roadmap", "Hito 1"])
+            self.assertEqual(
+                payload["milestones"],
+                [
+                    {
+                        "number": 1,
+                        "title": "v0.1.0",
+                        "description": "Base",
+                        "open_issues": 2,
+                        "closed_issues": 3,
+                    }
+                ],
+            )
 
     @patch("project_manager.cli.run_pre_task_gate")
     def test_cli_gate_pre_task_exit_codes(self, mock_gate: unittest.mock.MagicMock) -> None:
@@ -254,6 +280,7 @@ class TestCLI(unittest.TestCase):
                     ceremony=CeremonyLevel.N2,
                     body="body",
                     rendered_body="rendered",
+                    milestone="v0.2.0",
                 )
             ],
         )
@@ -269,6 +296,7 @@ class TestCLI(unittest.TestCase):
         payload = json.loads(out_buf.getvalue())
         self.assertTrue(payload["dry_run"])
         self.assertEqual(payload["topological_order"], ["T1"])
+        self.assertEqual(payload["items"][0]["milestone"], "v0.2.0")
 
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "created.json"

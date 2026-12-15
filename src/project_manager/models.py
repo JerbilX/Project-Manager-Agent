@@ -89,6 +89,17 @@ class OpenPRInfo:
 
 
 @dataclass(slots=True)
+class MilestoneInfo:
+    """Summary of an open GitHub Milestone in the target repository."""
+
+    number: int
+    title: str
+    description: str
+    open_issues: int
+    closed_issues: int
+
+
+@dataclass(slots=True)
 class BatchExecutionPlan:
     """Deterministic topological plan, ADR review list, collisions, and cycles."""
 
@@ -107,6 +118,9 @@ class BatchInspectionBundle:
     git_status: GitWorkspaceStatus | None
     issues: list[BatchIssue] = field(default_factory=list)
     open_prs: list[OpenPRInfo] = field(default_factory=list)
+    milestones: list[MilestoneInfo] = field(default_factory=list)
+    roadmap_path: str | None = None
+    roadmap_headings: list[str] = field(default_factory=list)
     governance_docs: dict[str, str] = field(default_factory=dict)
     recommended_order: list[int] = field(default_factory=list)
     adr_review_issues: list[int] = field(default_factory=list)
@@ -242,6 +256,7 @@ class BatchCreateItem:
     body: str
     rendered_body: str
     labels: list[str] = field(default_factory=list)
+    milestone: str | None = None
     depends_on_keys: list[str] = field(default_factory=list)
     depends_on_issues: list[int] = field(default_factory=list)
     requires_adr_review: bool = False

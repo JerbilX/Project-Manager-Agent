@@ -1,11 +1,19 @@
 # Modos Especiales de `pm-agent`
 
+## Ciclo del Roadmap y Milestones
+`pm-agent inspect` expone `milestones` (`number`, `title`, `description`, `open_issues`, `closed_issues` de Milestones abiertos, también con `--compact`), `roadmap_path` (`docs/ROADMAP.md` con fallback `ROADMAP.md`, `null` si no existe) y `roadmap_headings` (encabezados del roadmap cuando `issues` está vacío).
+
+1. **Sin roadmap ni Milestones (`roadmap_path: null` y `milestones: []`):** guiar al Arquitecto para definir hitos, redactar `docs/ROADMAP.md` y crear los Milestones en GitHub; luego re-inspeccionar.
+2. **Roadmap sin Issues (`roadmap_path` presente e `issues: []`):** cruzar `milestones` (avance `open_issues`/`closed_issues`) con `roadmap_headings` para identificar el próximo hito pendiente y proponer desglosarlo con `pm-agent create-batch` (Modo Épica).
+3. **Cierre de lote (Fase 3):** verificar si el avance del lote requiere actualizar `docs/ROADMAP.md`; si aplica, proponer el ajuste en `dev` (nunca directo en `main`).
+
 ## Modo Épica / Idea (`pm-agent create-batch`)
 Para desglosar un requerimiento de alto nivel en múltiples GitHub Issues atómicas (ver `ADR-0002`):
 
 1. **Especificación y Previsualización (`--dry-run` por defecto):**
    - Inspeccionar el repo (`pm-agent inspect <repo_or_path> --compact`).
-   - Escribir `/tmp/batch_spec.json` (`{"epic": "...", "issues": [...]}`) donde cada ítem define: `key`, `title` (Conventional Commits), `ceremony` (`"N1"`|`"`N2"`), `body` (con `### Contexto / Problema`, `### Objetivos Técnicos`, `### Criterios de Aceptación` en `N2`), `labels` y `depends_on_keys`.
+   - Escribir `/tmp/batch_spec.json` (`{"epic": "...", "issues": [...]}`) donde cada ítem define: `key`, `title` (Conventional Commits), `ceremony` (`"N1"`|`"`N2"`), `body` (con `### Contexto / Problema`, `### Objetivos Técnicos`, `### Criterios de Aceptación` en `N2`), `labels`, `depends_on_keys` y `milestone` opcional.
+   - `milestone` (opcional) es el título exacto de un milestone ya existente en el repositorio. Puede declararse a nivel raíz del objeto `batch_spec` (se aplica a todos los ítems) y/o por ítem; el `milestone` del ítem tiene precedencia sobre el de la raíz. Al materializar con `--confirm` se traduce en `--milestone <valor>` de `gh issue create`; si no se declara en ninguna capa, no se envía la bandera.
    - Validar DAG sin crear tickets:
      ```bash
      pm-agent create-batch <repo_or_path> --spec /tmp/batch_spec.json --out /tmp/pm_epic_preview.json
