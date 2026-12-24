@@ -26,6 +26,12 @@ from project_manager.models import (
 
 _REMOTE_RE = re.compile(r"(?:github\.com[:/])([^/]+/[^/]+?)(?:\.git)?/?$")
 _ROADMAP_REL_PATHS: tuple[str, str] = ("docs/ROADMAP.md", "ROADMAP.md")
+_CHECK_WORKFLOW_NAMES: frozenset[str] = frozenset(
+    {"check.yml", "check.yaml", "ci.yml", "ci.yaml"}
+)
+_CLOSE_ISSUES_ON_DEV_WORKFLOW_NAMES: frozenset[str] = frozenset(
+    {"close-issues-on-dev.yml", "close-issues-on-dev.yaml"}
+)
 _MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FILE_PATH_RE = re.compile(
@@ -507,6 +513,41 @@ def collect_roadmap(
     return None, ""
 
 
+def collect_workflow_presence(
+    repo: str,
+    local_path: Path | None,
+    ref: str = "dev",
+) -> tuple[bool, bool]:
+    """Return `(has_check_workflow, has_close_issues_on_dev_workflow)`."""
+    names: set[str] = set()
+    if local_path is not None:
+        workflows_dir = local_path / ".github" / "workflows"
+        if not workflows_dir.is_dir():
+            return False, False
+        names = {entry.name for entry in workflows_dir.iterdir() if entry.is_file()}
+    else:
+        endpoint = f"repos/{repo}/contents/.github/workflows?ref={ref}"
+        res = run_cmd(["gh", "api", endpoint], check=False)
+        if res.returncode != 0 or not res.stdout.strip():
+            return False, False
+        try:
+            payload: Any = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            return False, False
+        if not isinstance(payload, list):
+            return False, False
+        names = {
+            entry.get("name", "")
+            for entry in payload
+            if isinstance(entry, dict) and entry.get("type") == "file" and entry.get("name")
+        }
+
+    return (
+        bool(names & _CHECK_WORKFLOW_NAMES),
+        bool(names & _CLOSE_ISSUES_ON_DEV_WORKFLOW_NAMES),
+    )
+
+
 def should_include_adr(content: str) -> bool:
     """Include ADRs unless explicitly marked rejected or superseded in frontmatter."""
     if not content.startswith("---"):
@@ -739,6 +780,9 @@ def inspect_batch(
     milestones = collect_open_milestones(repo)
     governance_docs = collect_governance_docs(repo, local_path)
     roadmap_path, roadmap_content = collect_roadmap(repo, local_path)
+    has_check_workflow, has_close_issues_on_dev_workflow = collect_workflow_presence(
+        repo, local_path
+    )
     roadmap_headings = (
         extract_markdown_headings(roadmap_content) if not issues and roadmap_content else []
     )
@@ -761,6 +805,8 @@ def inspect_batch(
         milestones=milestones,
         roadmap_path=roadmap_path,
         roadmap_headings=roadmap_headings,
+        has_check_workflow=has_check_workflow,
+        has_close_issues_on_dev_workflow=has_close_issues_on_dev_workflow,
         governance_docs=governance_docs,
         recommended_order=plan.recommended_order,
         adr_review_issues=plan.adr_review_issues,

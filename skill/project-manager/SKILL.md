@@ -19,7 +19,8 @@ CLI: `pm-agent` en `$PATH` (fallback: `PYTHONPATH="$HOME/Proyectos-IA-V3/Project
 
 ## Fase 1: Triage y Plan Ejecutivo
 1. **Inspección compacta:** `pm-agent inspect <repo_or_path> --issues <id1,id2,...> --compact --out /tmp/pm_inspect.json` (omitir `--issues` con `--label <lbl>` o `"dame al PM"`).
-2. **Validar `/tmp/pm_inspect.json`:** consumir `recommended_order`, `adr_review_issues`, `file_collisions`, `dependency_cycles`, `model_profile` (`fast`|`balanced`|`deep`) y `recommended_model`. Validar `N1`/`N2`/`model_profile` si falta `**Model:**`. Si `dependency_cycles` no está vacío, escalar y detener.
+2. **Validar `/tmp/pm_inspect.json`:** consumir `recommended_order`, `adr_review_issues`, `file_collisions`, `dependency_cycles`, `has_check_workflow`, `has_close_issues_on_dev_workflow`, `model_profile` (`fast`|`balanced`|`deep`) y `recommended_model`. Validar `N1`/`N2`/`model_profile` si falta `**Model:**`. Si `dependency_cycles` no está vacío, escalar y detener.
+   - **Workflows estándar (`dev`):** si `has_check_workflow` o `has_close_issues_on_dev_workflow` es `false` en un repositorio con rama `dev`, informarlo en el plan y proponer crear la Issue correspondiente usando la plantilla de `issue-driven-workflow` (`resources/close-issues-on-dev.yml` para el cierre automático en `dev`).
    - **Roadmap y Milestones (`references/special-modes.md`):** si no hay `roadmap_path` ni `milestones`, guiar para definir hitos, redactar `docs/ROADMAP.md` y crear Milestones; si hay roadmap pero `issues: []`, cruzar `milestones` + `roadmap_headings` y proponer desglosar el próximo hito pendiente con `pm-agent create-batch`.
 3. **Agrupar por dificultad** (menor a mayor, respetando `recommended_order`) y etiquetar modo recomendado:
    - `Ejecutar con PM`: 2–4 `N1` cohesivas o lotes `N2` (3+ / con dependencias o ADR).
