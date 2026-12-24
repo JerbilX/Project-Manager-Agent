@@ -283,12 +283,12 @@ def resolve_issue_model(
     ceremony: CeremonyLevel,
     requires_adr_review: bool,
 ) -> tuple[ModelProfile, str]:
-    """Resolve `model_profile` and `recommended_model` from `**Model:**` or Hydrogen-First fallback."""
+    """Resolve `model_profile` and `recommended_model` from `**Model:**` or Helium-First fallback."""
     explicit = parse_model_header(body)
     if explicit is not None:
         return explicit
 
-    del ceremony  # Ceremony != Model under Hydrogen-First routing
+    del ceremony  # Ceremony != Model under Helium-First routing
     profile = ModelProfile.BALANCED if requires_adr_review else ModelProfile.FAST
     return profile, DEFAULT_RECOMMENDED_MODELS[profile]
 
