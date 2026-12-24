@@ -25,7 +25,7 @@ class ModelProfile(StrEnum):
 
 
 DEFAULT_RECOMMENDED_MODELS: dict[ModelProfile, str] = {
-    ModelProfile.FAST: "Gemini 4 Hydrogen Medium",
+    ModelProfile.FAST: "Gemini Helium Medium",
     ModelProfile.BALANCED: "Gemini 4 Carbon Medium",
     ModelProfile.DEEP: "Neon High / Pro",
 }
@@ -121,6 +121,9 @@ class BatchInspectionBundle:
     milestones: list[MilestoneInfo] = field(default_factory=list)
     roadmap_path: str | None = None
     roadmap_headings: list[str] = field(default_factory=list)
+    has_check_workflow: bool = False
+    has_close_issues_on_dev_workflow: bool = False
+    has_dev_branch: bool = False
     governance_docs: dict[str, str] = field(default_factory=dict)
     recommended_order: list[int] = field(default_factory=list)
     adr_review_issues: list[int] = field(default_factory=list)

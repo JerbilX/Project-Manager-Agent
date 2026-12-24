@@ -26,6 +26,10 @@ from project_manager.models import (
 
 _REMOTE_RE = re.compile(r"(?:github\.com[:/])([^/]+/[^/]+?)(?:\.git)?/?$")
 _ROADMAP_REL_PATHS: tuple[str, str] = ("docs/ROADMAP.md", "ROADMAP.md")
+_CHECK_WORKFLOW_NAMES: frozenset[str] = frozenset({"check.yml"})
+_CLOSE_ISSUES_ON_DEV_WORKFLOW_NAMES: frozenset[str] = frozenset(
+    {"close-issues-on-dev.yml", "close-issues-on-dev.yaml"}
+)
 _MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FILE_PATH_RE = re.compile(
@@ -279,12 +283,12 @@ def resolve_issue_model(
     ceremony: CeremonyLevel,
     requires_adr_review: bool,
 ) -> tuple[ModelProfile, str]:
-    """Resolve `model_profile` and `recommended_model` from `**Model:**` or Hydrogen-First fallback."""
+    """Resolve `model_profile` and `recommended_model` from `**Model:**` or Helium-First fallback."""
     explicit = parse_model_header(body)
     if explicit is not None:
         return explicit
 
-    del ceremony  # Ceremony != Model under Hydrogen-First routing
+    del ceremony  # Ceremony != Model under Helium-First routing
     profile = ModelProfile.BALANCED if requires_adr_review else ModelProfile.FAST
     return profile, DEFAULT_RECOMMENDED_MODELS[profile]
 
@@ -505,6 +509,75 @@ def collect_roadmap(
         if rel_path in fetched:
             return rel_path, fetched[rel_path]
     return None, ""
+
+
+def _resolve_local_ref(local_path: Path, ref: str) -> str | None:
+    for candidate in (f"refs/heads/{ref}", f"refs/remotes/origin/{ref}"):
+        res = run_cmd(
+            ["git", "show-ref", "--verify", "--quiet", candidate],
+            cwd=local_path,
+            check=False,
+        )
+        if res.returncode == 0:
+            return candidate
+    return None
+
+
+def _collect_local_workflow_names(local_path: Path, ref: str) -> tuple[set[str], bool]:
+    resolved_ref = _resolve_local_ref(local_path, ref)
+    if resolved_ref is None:
+        return set(), False
+    tree_res = run_cmd(
+        ["git", "ls-tree", f"{resolved_ref}:.github/workflows"],
+        cwd=local_path,
+        check=False,
+    )
+    if tree_res.returncode != 0:
+        return set(), True
+    names: set[str] = set()
+    for line in tree_res.stdout.splitlines():
+        meta, _, path = line.partition("\t")
+        parts = meta.split()
+        if path and len(parts) >= 2 and parts[1] == "blob":
+            names.add(path.strip())
+    return names, True
+
+
+def _collect_remote_workflow_names(repo: str, ref: str) -> tuple[set[str], bool]:
+    endpoint = f"repos/{repo}/contents/.github/workflows?ref={ref}"
+    res = run_cmd(["gh", "api", endpoint], check=False)
+    if res.returncode == 0 and res.stdout.strip():
+        try:
+            payload: Any = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, list):
+            names = {
+                entry.get("name", "")
+                for entry in payload
+                if isinstance(entry, dict) and entry.get("type") == "file" and entry.get("name")
+            }
+            return names, True
+    branch_res = run_cmd(["gh", "api", f"repos/{repo}/branches/{ref}"], check=False)
+    return set(), branch_res.returncode == 0
+
+
+def collect_workflow_presence(
+    repo: str,
+    local_path: Path | None,
+    ref: str = "dev",
+) -> tuple[bool, bool, bool]:
+    """Return `(has_check_workflow, has_close_issues_on_dev_workflow, has_dev_branch)`."""
+    if local_path is not None:
+        names, has_dev_branch = _collect_local_workflow_names(local_path, ref)
+    else:
+        names, has_dev_branch = _collect_remote_workflow_names(repo, ref)
+
+    return (
+        bool(names & _CHECK_WORKFLOW_NAMES),
+        bool(names & _CLOSE_ISSUES_ON_DEV_WORKFLOW_NAMES),
+        has_dev_branch,
+    )
 
 
 def should_include_adr(content: str) -> bool:
@@ -739,6 +812,11 @@ def inspect_batch(
     milestones = collect_open_milestones(repo)
     governance_docs = collect_governance_docs(repo, local_path)
     roadmap_path, roadmap_content = collect_roadmap(repo, local_path)
+    (
+        has_check_workflow,
+        has_close_issues_on_dev_workflow,
+        has_dev_branch,
+    ) = collect_workflow_presence(repo, local_path)
     roadmap_headings = (
         extract_markdown_headings(roadmap_content) if not issues and roadmap_content else []
     )
@@ -761,6 +839,9 @@ def inspect_batch(
         milestones=milestones,
         roadmap_path=roadmap_path,
         roadmap_headings=roadmap_headings,
+        has_check_workflow=has_check_workflow,
+        has_close_issues_on_dev_workflow=has_close_issues_on_dev_workflow,
+        has_dev_branch=has_dev_branch,
         governance_docs=governance_docs,
         recommended_order=plan.recommended_order,
         adr_review_issues=plan.adr_review_issues,

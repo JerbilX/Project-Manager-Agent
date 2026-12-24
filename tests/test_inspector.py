@@ -12,12 +12,14 @@ from unittest.mock import patch
 
 from project_manager.inspector import (
     InspectorError,
+    _collect_local_workflow_names,
     classify_issue,
     collect_batch_issues,
     collect_git_workspace_status,
     collect_governance_docs,
     collect_open_milestones,
     collect_roadmap,
+    collect_workflow_presence,
     detect_file_collisions,
     extract_markdown_headings,
     inspect_batch,
@@ -35,6 +37,16 @@ from project_manager.models import BatchIssue, CeremonyLevel, MilestoneInfo, Mod
 
 def _proc(stdout: str = "", returncode: int = 0, stderr: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(args=["cmd"], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def _run_git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 class TestInspectorHelpers(unittest.TestCase):
@@ -112,7 +124,7 @@ class TestInspectorHelpers(unittest.TestCase):
         )
         self.assertEqual(
             parse_model_header("__Model:__ fast ()"),
-            (ModelProfile.FAST, "Gemini 4 Hydrogen Medium"),
+            (ModelProfile.FAST, "Gemini Helium Medium"),
         )
         self.assertEqual(
             parse_model_header("*Model:* deep — Neon High / Pro"),
@@ -143,11 +155,11 @@ class TestInspectorHelpers(unittest.TestCase):
     def test_resolve_issue_model_fallbacks_and_override(self) -> None:
         self.assertEqual(
             resolve_issue_model("Sin metadato", CeremonyLevel.N1, requires_adr_review=False),
-            (ModelProfile.FAST, "Gemini 4 Hydrogen Medium"),
+            (ModelProfile.FAST, "Gemini Helium Medium"),
         )
         self.assertEqual(
             resolve_issue_model("Sin metadato", CeremonyLevel.N2, requires_adr_review=False),
-            (ModelProfile.FAST, "Gemini 4 Hydrogen Medium"),
+            (ModelProfile.FAST, "Gemini Helium Medium"),
         )
         self.assertEqual(
             resolve_issue_model("Sin metadato", CeremonyLevel.N2, requires_adr_review=True),
@@ -268,7 +280,7 @@ class TestInspectorCollection(unittest.TestCase):
         self.assertEqual(issues[0].number, 4)
         self.assertEqual(issues[0].suggested_ceremony, CeremonyLevel.N1)
         self.assertEqual(issues[0].model_profile, ModelProfile.FAST)
-        self.assertEqual(issues[0].recommended_model, "Gemini 4 Hydrogen Medium")
+        self.assertEqual(issues[0].recommended_model, "Gemini Helium Medium")
 
         mock_run.return_value = _proc(json.dumps([issue_4]))
         listed = collect_batch_issues("JerbilX/Repo", issue_numbers=None, label="n1")
@@ -331,16 +343,24 @@ class TestInspectorCollection(unittest.TestCase):
             _proc("", returncode=1),  # remote docs/adr
             _proc("", returncode=1),  # remote docs/ROADMAP.md
             _proc("", returncode=1),  # remote ROADMAP.md
+            _proc(
+                json.dumps(
+                    [
+                        {"type": "file", "name": "check.yml"},
+                        {"type": "file", "name": "close-issues-on-dev.yml"},
+                    ]
+                )
+            ),  # remote .github/workflows
         ]
         bundle = inspect_batch("JerbilX/Project-Manager-Agent", fetch=False)
         self.assertEqual(bundle.repo, "JerbilX/Project-Manager-Agent")
         self.assertEqual(len(bundle.issues), 1)
         self.assertEqual(bundle.issues[0].suggested_ceremony, CeremonyLevel.N2)
         self.assertEqual(bundle.issues[0].model_profile, ModelProfile.FAST)
-        self.assertEqual(bundle.issues[0].recommended_model, "Gemini 4 Hydrogen Medium")
+        self.assertEqual(bundle.issues[0].recommended_model, "Gemini Helium Medium")
         serialized_issue = bundle.to_dict()["issues"][0]
         self.assertEqual(serialized_issue["model_profile"], "fast")
-        self.assertEqual(serialized_issue["recommended_model"], "Gemini 4 Hydrogen Medium")
+        self.assertEqual(serialized_issue["recommended_model"], "Gemini Helium Medium")
         self.assertEqual(len(bundle.open_prs), 1)
         self.assertEqual(bundle.open_prs[0].number, 5)
         self.assertEqual(
@@ -357,6 +377,9 @@ class TestInspectorCollection(unittest.TestCase):
         )
         self.assertIsNone(bundle.roadmap_path)
         self.assertEqual(bundle.roadmap_headings, [])
+        self.assertTrue(bundle.has_check_workflow)
+        self.assertTrue(bundle.has_close_issues_on_dev_workflow)
+        self.assertTrue(bundle.has_dev_branch)
         self.assertEqual(bundle.recommended_order, [2])
         self.assertEqual(bundle.adr_review_issues, [])
         self.assertEqual(bundle.file_collisions, {})
@@ -407,6 +430,164 @@ class TestInspectorCollection(unittest.TestCase):
                 extract_markdown_headings(content),
                 ["Roadmap", "Hito 1: Inspección", "Entregables", "Hito 2: Delegación"],
             )
+
+    def test_collect_workflow_presence_local(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _run_git(root, "init", "-b", "dev")
+            _run_git(root, "config", "user.email", "tests@example.com")
+            _run_git(root, "config", "user.name", "Tests")
+            _run_git(root, "commit", "--allow-empty", "-m", "init")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False, True))
+
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "pr-policy.yml").write_text("name: policy\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "policy")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False, True))
+
+            (wf_dir / "ci.yml").write_text("name: ci\n", encoding="utf-8")
+            (wf_dir / "check.yaml").write_text("name: check\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "ci and yaml check")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False, True))
+
+            (wf_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "check")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (True, False, True))
+
+            (wf_dir / "close-issues-on-dev.yml").write_text("name: close\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "close")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (True, True, True))
+
+    def test_collect_workflow_presence_local_without_dev_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _run_git(root, "init", "-b", "main")
+            _run_git(root, "config", "user.email", "tests@example.com")
+            _run_git(root, "config", "user.name", "Tests")
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "check")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False, False))
+
+    def test_collect_workflow_presence_local_reads_dev_from_other_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _run_git(root, "init", "-b", "dev")
+            _run_git(root, "config", "user.email", "tests@example.com")
+            _run_git(root, "config", "user.name", "Tests")
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+            (wf_dir / "close-issues-on-dev.yml").write_text("name: close\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "dev workflows")
+
+            _run_git(root, "checkout", "-b", "fix/issue-73")
+            (wf_dir / "check.yml").unlink()
+            (wf_dir / "close-issues-on-dev.yml").unlink()
+            (wf_dir / "ci.yml").write_text("name: ci\n", encoding="utf-8")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (True, True, True))
+
+    def test_collect_workflow_presence_local_ignores_subdirectories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _run_git(root, "init", "-b", "dev")
+            _run_git(root, "config", "user.email", "tests@example.com")
+            _run_git(root, "config", "user.name", "Tests")
+            wf_dir = root / ".github" / "workflows"
+            nested_dir = wf_dir / "nested"
+            nested_dir.mkdir(parents=True)
+            (nested_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+            (nested_dir / "close-issues-on-dev.yml").write_text("name: close\n", encoding="utf-8")
+            for name in ("check.yml", "close-issues-on-dev.yml"):
+                fake_dir = wf_dir / name
+                fake_dir.mkdir()
+                (fake_dir / "dummy.yml").write_text("name: dummy\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "nested workflows")
+            self.assertEqual(_collect_local_workflow_names(root, "dev"), (set(), True))
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False, True))
+
+    def test_collect_workflow_presence_local_falls_back_to_origin_remote_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _run_git(root, "init", "-b", "main")
+            _run_git(root, "config", "user.email", "tests@example.com")
+            _run_git(root, "config", "user.name", "Tests")
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+            (wf_dir / "close-issues-on-dev.yml").write_text("name: close\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "dev workflows")
+            sha_res = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            _run_git(root, "update-ref", "refs/remotes/origin/dev", sha_res.stdout.strip())
+            _run_git(root, "rm", "-r", ".github")
+            _run_git(root, "commit", "-m", "drop workflows on main")
+
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (True, True, True))
+
+    @patch("project_manager.inspector.run_cmd")
+    def test_collect_workflow_presence_remote(self, mock_run: unittest.mock.MagicMock) -> None:
+        mock_run.return_value = _proc(
+            json.dumps(
+                [
+                    {"type": "file", "name": "check.yml"},
+                    {"type": "file", "name": "pr-policy.yml"},
+                ]
+            )
+        )
+        self.assertEqual(collect_workflow_presence("JerbilX/Repo", None), (True, False, True))
+        self.assertEqual(
+            mock_run.call_args.args[0],
+            ["gh", "api", "repos/JerbilX/Repo/contents/.github/workflows?ref=dev"],
+        )
+
+        mock_run.return_value = _proc(
+            json.dumps(
+                [
+                    {"type": "file", "name": "ci.yml"},
+                    {"type": "file", "name": "check.yaml"},
+                ]
+            )
+        )
+        self.assertEqual(collect_workflow_presence("JerbilX/Repo", None), (False, False, True))
+
+        mock_run.return_value = _proc(
+            json.dumps(
+                [
+                    {"type": "file", "name": "close-issues-on-dev.yaml"},
+                ]
+            )
+        )
+        self.assertEqual(collect_workflow_presence("JerbilX/Repo", None), (False, True, True))
+
+        mock_run.side_effect = [
+            _proc("", returncode=1),
+            _proc("{}"),
+        ]
+        self.assertEqual(collect_workflow_presence("JerbilX/Repo", None), (False, False, True))
+        self.assertEqual(
+            mock_run.call_args.args[0],
+            ["gh", "api", "repos/JerbilX/Repo/branches/dev"],
+        )
+
+        mock_run.side_effect = None
+        mock_run.return_value = _proc("", returncode=1)
+        self.assertEqual(collect_workflow_presence("JerbilX/Repo", None), (False, False, False))
 
 
 class TestBatchPlanning(unittest.TestCase):
@@ -485,6 +666,7 @@ class TestBatchPlanning(unittest.TestCase):
         plan = plan_batch_execution(issues)
         self.assertEqual(plan.file_collisions, collisions)
 
+    @patch("project_manager.inspector.collect_workflow_presence")
     @patch("project_manager.inspector.collect_roadmap")
     @patch("project_manager.inspector.collect_governance_docs")
     @patch("project_manager.inspector.collect_open_milestones")
@@ -501,11 +683,13 @@ class TestBatchPlanning(unittest.TestCase):
         mock_milestones: unittest.mock.MagicMock,
         mock_gov: unittest.mock.MagicMock,
         mock_roadmap: unittest.mock.MagicMock,
+        mock_workflows: unittest.mock.MagicMock,
     ) -> None:
         mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
         mock_git.return_value = None
         mock_milestones.return_value = []
         mock_roadmap.return_value = (None, "")
+        mock_workflows.return_value = (True, False, True)
         long_body = "Detalle extenso de la tarea. " * 20
         mock_issues.return_value = [
             BatchIssue(
@@ -517,7 +701,7 @@ class TestBatchPlanning(unittest.TestCase):
                 suggested_ceremony=CeremonyLevel.N2,
                 requires_adr_review=False,
                 model_profile=ModelProfile.FAST,
-                recommended_model="Gemini 4 Hydrogen Medium",
+                recommended_model="Gemini Helium Medium",
                 referenced_files=["src/project_manager/cli.py"],
             ),
             BatchIssue(
@@ -545,7 +729,12 @@ class TestBatchPlanning(unittest.TestCase):
         self.assertEqual(bundle.issues[1].body, "Cuerpo corto.")
         self.assertTrue(bundle.governance_docs["CONTRIBUTING.md"].startswith("[omitted in compact mode,"))
         self.assertTrue(bundle.governance_docs["docs/adr/0001.md"].startswith("[omitted in compact mode,"))
+        compact_dict = bundle.to_dict()
+        self.assertTrue(compact_dict["has_check_workflow"])
+        self.assertFalse(compact_dict["has_close_issues_on_dev_workflow"])
+        self.assertTrue(compact_dict["has_dev_branch"])
 
+    @patch("project_manager.inspector.collect_workflow_presence")
     @patch("project_manager.inspector.collect_roadmap")
     @patch("project_manager.inspector.collect_governance_docs")
     @patch("project_manager.inspector.collect_open_milestones")
@@ -562,6 +751,7 @@ class TestBatchPlanning(unittest.TestCase):
         mock_milestones: unittest.mock.MagicMock,
         mock_gov: unittest.mock.MagicMock,
         mock_roadmap: unittest.mock.MagicMock,
+        mock_workflows: unittest.mock.MagicMock,
     ) -> None:
         mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
         mock_git.return_value = None
@@ -578,9 +768,11 @@ class TestBatchPlanning(unittest.TestCase):
         ]
         mock_gov.return_value = {}
         mock_roadmap.return_value = ("docs/ROADMAP.md", "# Roadmap\n## Hito 1\n## Hito 2\n")
+        mock_workflows.return_value = (False, False, False)
 
         bundle = inspect_batch("/tmp/repo", fetch=False, compact=True)
         payload = bundle.to_dict()
+        self.assertFalse(payload["has_dev_branch"])
         self.assertEqual(bundle.roadmap_path, "docs/ROADMAP.md")
         self.assertEqual(bundle.roadmap_headings, ["Roadmap", "Hito 1", "Hito 2"])
         self.assertEqual(payload["roadmap_path"], "docs/ROADMAP.md")
