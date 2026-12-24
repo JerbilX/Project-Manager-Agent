@@ -511,22 +511,35 @@ def collect_roadmap(
     return None, ""
 
 
+def _resolve_local_ref(local_path: Path, ref: str) -> str | None:
+    for candidate in (f"refs/heads/{ref}", f"refs/remotes/origin/{ref}"):
+        res = run_cmd(
+            ["git", "show-ref", "--verify", "--quiet", candidate],
+            cwd=local_path,
+            check=False,
+        )
+        if res.returncode == 0:
+            return candidate
+    return None
+
+
 def _collect_local_workflow_names(local_path: Path, ref: str) -> tuple[set[str], bool]:
-    branch_res = run_cmd(
-        ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{ref}"],
-        cwd=local_path,
-        check=False,
-    )
-    if branch_res.returncode != 0:
+    resolved_ref = _resolve_local_ref(local_path, ref)
+    if resolved_ref is None:
         return set(), False
     tree_res = run_cmd(
-        ["git", "ls-tree", "--name-only", f"{ref}:.github/workflows"],
+        ["git", "ls-tree", f"{resolved_ref}:.github/workflows"],
         cwd=local_path,
         check=False,
     )
     if tree_res.returncode != 0:
         return set(), True
-    names = {line.strip() for line in tree_res.stdout.splitlines() if line.strip()}
+    names: set[str] = set()
+    for line in tree_res.stdout.splitlines():
+        meta, _, path = line.partition("\t")
+        parts = meta.split()
+        if path and len(parts) >= 2 and parts[1] == "blob":
+            names.add(path.strip())
     return names, True
 
 
