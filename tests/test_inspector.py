@@ -494,6 +494,45 @@ class TestInspectorCollection(unittest.TestCase):
             (wf_dir / "ci.yml").write_text("name: ci\n", encoding="utf-8")
             self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (True, True, True))
 
+    def test_collect_workflow_presence_local_ignores_subdirectories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _run_git(root, "init", "-b", "dev")
+            _run_git(root, "config", "user.email", "tests@example.com")
+            _run_git(root, "config", "user.name", "Tests")
+            nested_dir = root / ".github" / "workflows" / "nested"
+            nested_dir.mkdir(parents=True)
+            (nested_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+            (nested_dir / "close-issues-on-dev.yml").write_text("name: close\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "nested workflows")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False, True))
+
+    def test_collect_workflow_presence_local_falls_back_to_origin_remote_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _run_git(root, "init", "-b", "main")
+            _run_git(root, "config", "user.email", "tests@example.com")
+            _run_git(root, "config", "user.name", "Tests")
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+            (wf_dir / "close-issues-on-dev.yml").write_text("name: close\n", encoding="utf-8")
+            _run_git(root, "add", ".")
+            _run_git(root, "commit", "-m", "dev workflows")
+            sha_res = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            _run_git(root, "update-ref", "refs/remotes/origin/dev", sha_res.stdout.strip())
+            _run_git(root, "rm", "-r", ".github")
+            _run_git(root, "commit", "-m", "drop workflows on main")
+
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (True, True, True))
+
     @patch("project_manager.inspector.run_cmd")
     def test_collect_workflow_presence_remote(self, mock_run: unittest.mock.MagicMock) -> None:
         mock_run.return_value = _proc(
