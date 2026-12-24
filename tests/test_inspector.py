@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from project_manager.inspector import (
     InspectorError,
+    _collect_local_workflow_names,
     classify_issue,
     collect_batch_issues,
     collect_git_workspace_status,
@@ -500,12 +501,18 @@ class TestInspectorCollection(unittest.TestCase):
             _run_git(root, "init", "-b", "dev")
             _run_git(root, "config", "user.email", "tests@example.com")
             _run_git(root, "config", "user.name", "Tests")
-            nested_dir = root / ".github" / "workflows" / "nested"
+            wf_dir = root / ".github" / "workflows"
+            nested_dir = wf_dir / "nested"
             nested_dir.mkdir(parents=True)
             (nested_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
             (nested_dir / "close-issues-on-dev.yml").write_text("name: close\n", encoding="utf-8")
+            for name in ("check.yml", "close-issues-on-dev.yml"):
+                fake_dir = wf_dir / name
+                fake_dir.mkdir()
+                (fake_dir / "dummy.yml").write_text("name: dummy\n", encoding="utf-8")
             _run_git(root, "add", ".")
             _run_git(root, "commit", "-m", "nested workflows")
+            self.assertEqual(_collect_local_workflow_names(root, "dev"), (set(), True))
             self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False, True))
 
     def test_collect_workflow_presence_local_falls_back_to_origin_remote_ref(self) -> None:
