@@ -121,6 +121,8 @@ class BatchInspectionBundle:
     milestones: list[MilestoneInfo] = field(default_factory=list)
     roadmap_path: str | None = None
     roadmap_headings: list[str] = field(default_factory=list)
+    has_check_workflow: bool = False
+    has_close_issues_on_dev_workflow: bool = False
     governance_docs: dict[str, str] = field(default_factory=dict)
     recommended_order: list[int] = field(default_factory=list)
     adr_review_issues: list[int] = field(default_factory=list)

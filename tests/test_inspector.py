@@ -18,6 +18,7 @@ from project_manager.inspector import (
     collect_governance_docs,
     collect_open_milestones,
     collect_roadmap,
+    collect_workflow_presence,
     detect_file_collisions,
     extract_markdown_headings,
     inspect_batch,
@@ -331,6 +332,14 @@ class TestInspectorCollection(unittest.TestCase):
             _proc("", returncode=1),  # remote docs/adr
             _proc("", returncode=1),  # remote docs/ROADMAP.md
             _proc("", returncode=1),  # remote ROADMAP.md
+            _proc(
+                json.dumps(
+                    [
+                        {"type": "file", "name": "check.yml"},
+                        {"type": "file", "name": "close-issues-on-dev.yml"},
+                    ]
+                )
+            ),  # remote .github/workflows
         ]
         bundle = inspect_batch("JerbilX/Project-Manager-Agent", fetch=False)
         self.assertEqual(bundle.repo, "JerbilX/Project-Manager-Agent")
@@ -357,6 +366,8 @@ class TestInspectorCollection(unittest.TestCase):
         )
         self.assertIsNone(bundle.roadmap_path)
         self.assertEqual(bundle.roadmap_headings, [])
+        self.assertTrue(bundle.has_check_workflow)
+        self.assertTrue(bundle.has_close_issues_on_dev_workflow)
         self.assertEqual(bundle.recommended_order, [2])
         self.assertEqual(bundle.adr_review_issues, [])
         self.assertEqual(bundle.file_collisions, {})
@@ -407,6 +418,50 @@ class TestInspectorCollection(unittest.TestCase):
                 extract_markdown_headings(content),
                 ["Roadmap", "Hito 1: Inspección", "Entregables", "Hito 2: Delegación"],
             )
+
+    def test_collect_workflow_presence_local(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False))
+
+            wf_dir = root / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "pr-policy.yml").write_text("name: policy\n", encoding="utf-8")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (False, False))
+
+            (wf_dir / "ci.yaml").write_text("name: ci\n", encoding="utf-8")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (True, False))
+
+            (wf_dir / "close-issues-on-dev.yml").write_text("name: close\n", encoding="utf-8")
+            self.assertEqual(collect_workflow_presence("JerbilX/Repo", root), (True, True))
+
+    @patch("project_manager.inspector.run_cmd")
+    def test_collect_workflow_presence_remote(self, mock_run: unittest.mock.MagicMock) -> None:
+        mock_run.return_value = _proc(
+            json.dumps(
+                [
+                    {"type": "file", "name": "check.yml"},
+                    {"type": "file", "name": "pr-policy.yml"},
+                ]
+            )
+        )
+        self.assertEqual(collect_workflow_presence("JerbilX/Repo", None), (True, False))
+        self.assertEqual(
+            mock_run.call_args.args[0],
+            ["gh", "api", "repos/JerbilX/Repo/contents/.github/workflows?ref=dev"],
+        )
+
+        mock_run.return_value = _proc(
+            json.dumps(
+                [
+                    {"type": "file", "name": "close-issues-on-dev.yaml"},
+                ]
+            )
+        )
+        self.assertEqual(collect_workflow_presence("JerbilX/Repo", None), (False, True))
+
+        mock_run.return_value = _proc("", returncode=1)
+        self.assertEqual(collect_workflow_presence("JerbilX/Repo", None), (False, False))
 
 
 class TestBatchPlanning(unittest.TestCase):
@@ -485,6 +540,7 @@ class TestBatchPlanning(unittest.TestCase):
         plan = plan_batch_execution(issues)
         self.assertEqual(plan.file_collisions, collisions)
 
+    @patch("project_manager.inspector.collect_workflow_presence")
     @patch("project_manager.inspector.collect_roadmap")
     @patch("project_manager.inspector.collect_governance_docs")
     @patch("project_manager.inspector.collect_open_milestones")
@@ -501,11 +557,13 @@ class TestBatchPlanning(unittest.TestCase):
         mock_milestones: unittest.mock.MagicMock,
         mock_gov: unittest.mock.MagicMock,
         mock_roadmap: unittest.mock.MagicMock,
+        mock_workflows: unittest.mock.MagicMock,
     ) -> None:
         mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
         mock_git.return_value = None
         mock_milestones.return_value = []
         mock_roadmap.return_value = (None, "")
+        mock_workflows.return_value = (True, False)
         long_body = "Detalle extenso de la tarea. " * 20
         mock_issues.return_value = [
             BatchIssue(
@@ -545,7 +603,11 @@ class TestBatchPlanning(unittest.TestCase):
         self.assertEqual(bundle.issues[1].body, "Cuerpo corto.")
         self.assertTrue(bundle.governance_docs["CONTRIBUTING.md"].startswith("[omitted in compact mode,"))
         self.assertTrue(bundle.governance_docs["docs/adr/0001.md"].startswith("[omitted in compact mode,"))
+        compact_dict = bundle.to_dict()
+        self.assertTrue(compact_dict["has_check_workflow"])
+        self.assertFalse(compact_dict["has_close_issues_on_dev_workflow"])
 
+    @patch("project_manager.inspector.collect_workflow_presence")
     @patch("project_manager.inspector.collect_roadmap")
     @patch("project_manager.inspector.collect_governance_docs")
     @patch("project_manager.inspector.collect_open_milestones")
@@ -562,6 +624,7 @@ class TestBatchPlanning(unittest.TestCase):
         mock_milestones: unittest.mock.MagicMock,
         mock_gov: unittest.mock.MagicMock,
         mock_roadmap: unittest.mock.MagicMock,
+        mock_workflows: unittest.mock.MagicMock,
     ) -> None:
         mock_resolve.return_value = ("JerbilX/Repo", Path("/tmp/repo"))
         mock_git.return_value = None
@@ -578,6 +641,7 @@ class TestBatchPlanning(unittest.TestCase):
         ]
         mock_gov.return_value = {}
         mock_roadmap.return_value = ("docs/ROADMAP.md", "# Roadmap\n## Hito 1\n## Hito 2\n")
+        mock_workflows.return_value = (False, False)
 
         bundle = inspect_batch("/tmp/repo", fetch=False, compact=True)
         payload = bundle.to_dict()
