@@ -26,9 +26,7 @@ from project_manager.models import (
 
 _REMOTE_RE = re.compile(r"(?:github\.com[:/])([^/]+/[^/]+?)(?:\.git)?/?$")
 _ROADMAP_REL_PATHS: tuple[str, str] = ("docs/ROADMAP.md", "ROADMAP.md")
-_CHECK_WORKFLOW_NAMES: frozenset[str] = frozenset(
-    {"check.yml", "check.yaml", "ci.yml", "ci.yaml"}
-)
+_CHECK_WORKFLOW_NAMES: frozenset[str] = frozenset({"check.yml"})
 _CLOSE_ISSUES_ON_DEV_WORKFLOW_NAMES: frozenset[str] = frozenset(
     {"close-issues-on-dev.yml", "close-issues-on-dev.yaml"}
 )
@@ -513,38 +511,59 @@ def collect_roadmap(
     return None, ""
 
 
+def _collect_local_workflow_names(local_path: Path, ref: str) -> tuple[set[str], bool]:
+    branch_res = run_cmd(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{ref}"],
+        cwd=local_path,
+        check=False,
+    )
+    if branch_res.returncode != 0:
+        return set(), False
+    tree_res = run_cmd(
+        ["git", "ls-tree", "--name-only", f"{ref}:.github/workflows"],
+        cwd=local_path,
+        check=False,
+    )
+    if tree_res.returncode != 0:
+        return set(), True
+    names = {line.strip() for line in tree_res.stdout.splitlines() if line.strip()}
+    return names, True
+
+
+def _collect_remote_workflow_names(repo: str, ref: str) -> tuple[set[str], bool]:
+    endpoint = f"repos/{repo}/contents/.github/workflows?ref={ref}"
+    res = run_cmd(["gh", "api", endpoint], check=False)
+    if res.returncode == 0 and res.stdout.strip():
+        try:
+            payload: Any = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, list):
+            names = {
+                entry.get("name", "")
+                for entry in payload
+                if isinstance(entry, dict) and entry.get("type") == "file" and entry.get("name")
+            }
+            return names, True
+    branch_res = run_cmd(["gh", "api", f"repos/{repo}/branches/{ref}"], check=False)
+    return set(), branch_res.returncode == 0
+
+
 def collect_workflow_presence(
     repo: str,
     local_path: Path | None,
     ref: str = "dev",
-) -> tuple[bool, bool]:
-    """Return `(has_check_workflow, has_close_issues_on_dev_workflow)`."""
-    names: set[str] = set()
+) -> tuple[bool, bool, bool]:
+    """Return `(has_check_workflow, has_close_issues_on_dev_workflow, has_dev_branch)`."""
     if local_path is not None:
-        workflows_dir = local_path / ".github" / "workflows"
-        if not workflows_dir.is_dir():
-            return False, False
-        names = {entry.name for entry in workflows_dir.iterdir() if entry.is_file()}
+        names, has_dev_branch = _collect_local_workflow_names(local_path, ref)
     else:
-        endpoint = f"repos/{repo}/contents/.github/workflows?ref={ref}"
-        res = run_cmd(["gh", "api", endpoint], check=False)
-        if res.returncode != 0 or not res.stdout.strip():
-            return False, False
-        try:
-            payload: Any = json.loads(res.stdout)
-        except json.JSONDecodeError:
-            return False, False
-        if not isinstance(payload, list):
-            return False, False
-        names = {
-            entry.get("name", "")
-            for entry in payload
-            if isinstance(entry, dict) and entry.get("type") == "file" and entry.get("name")
-        }
+        names, has_dev_branch = _collect_remote_workflow_names(repo, ref)
 
     return (
         bool(names & _CHECK_WORKFLOW_NAMES),
         bool(names & _CLOSE_ISSUES_ON_DEV_WORKFLOW_NAMES),
+        has_dev_branch,
     )
 
 
@@ -780,9 +799,11 @@ def inspect_batch(
     milestones = collect_open_milestones(repo)
     governance_docs = collect_governance_docs(repo, local_path)
     roadmap_path, roadmap_content = collect_roadmap(repo, local_path)
-    has_check_workflow, has_close_issues_on_dev_workflow = collect_workflow_presence(
-        repo, local_path
-    )
+    (
+        has_check_workflow,
+        has_close_issues_on_dev_workflow,
+        has_dev_branch,
+    ) = collect_workflow_presence(repo, local_path)
     roadmap_headings = (
         extract_markdown_headings(roadmap_content) if not issues and roadmap_content else []
     )
@@ -807,6 +828,7 @@ def inspect_batch(
         roadmap_headings=roadmap_headings,
         has_check_workflow=has_check_workflow,
         has_close_issues_on_dev_workflow=has_close_issues_on_dev_workflow,
+        has_dev_branch=has_dev_branch,
         governance_docs=governance_docs,
         recommended_order=plan.recommended_order,
         adr_review_issues=plan.adr_review_issues,

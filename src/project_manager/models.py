@@ -123,6 +123,7 @@ class BatchInspectionBundle:
     roadmap_headings: list[str] = field(default_factory=list)
     has_check_workflow: bool = False
     has_close_issues_on_dev_workflow: bool = False
+    has_dev_branch: bool = False
     governance_docs: dict[str, str] = field(default_factory=dict)
     recommended_order: list[int] = field(default_factory=list)
     adr_review_issues: list[int] = field(default_factory=list)
