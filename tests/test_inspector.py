@@ -123,7 +123,7 @@ class TestInspectorHelpers(unittest.TestCase):
         )
         self.assertEqual(
             parse_model_header("__Model:__ fast ()"),
-            (ModelProfile.FAST, "Gemini 4 Hydrogen Medium"),
+            (ModelProfile.FAST, "Gemini Helium Medium"),
         )
         self.assertEqual(
             parse_model_header("*Model:* deep — Neon High / Pro"),
@@ -154,11 +154,11 @@ class TestInspectorHelpers(unittest.TestCase):
     def test_resolve_issue_model_fallbacks_and_override(self) -> None:
         self.assertEqual(
             resolve_issue_model("Sin metadato", CeremonyLevel.N1, requires_adr_review=False),
-            (ModelProfile.FAST, "Gemini 4 Hydrogen Medium"),
+            (ModelProfile.FAST, "Gemini Helium Medium"),
         )
         self.assertEqual(
             resolve_issue_model("Sin metadato", CeremonyLevel.N2, requires_adr_review=False),
-            (ModelProfile.FAST, "Gemini 4 Hydrogen Medium"),
+            (ModelProfile.FAST, "Gemini Helium Medium"),
         )
         self.assertEqual(
             resolve_issue_model("Sin metadato", CeremonyLevel.N2, requires_adr_review=True),
@@ -279,7 +279,7 @@ class TestInspectorCollection(unittest.TestCase):
         self.assertEqual(issues[0].number, 4)
         self.assertEqual(issues[0].suggested_ceremony, CeremonyLevel.N1)
         self.assertEqual(issues[0].model_profile, ModelProfile.FAST)
-        self.assertEqual(issues[0].recommended_model, "Gemini 4 Hydrogen Medium")
+        self.assertEqual(issues[0].recommended_model, "Gemini Helium Medium")
 
         mock_run.return_value = _proc(json.dumps([issue_4]))
         listed = collect_batch_issues("JerbilX/Repo", issue_numbers=None, label="n1")
@@ -356,10 +356,10 @@ class TestInspectorCollection(unittest.TestCase):
         self.assertEqual(len(bundle.issues), 1)
         self.assertEqual(bundle.issues[0].suggested_ceremony, CeremonyLevel.N2)
         self.assertEqual(bundle.issues[0].model_profile, ModelProfile.FAST)
-        self.assertEqual(bundle.issues[0].recommended_model, "Gemini 4 Hydrogen Medium")
+        self.assertEqual(bundle.issues[0].recommended_model, "Gemini Helium Medium")
         serialized_issue = bundle.to_dict()["issues"][0]
         self.assertEqual(serialized_issue["model_profile"], "fast")
-        self.assertEqual(serialized_issue["recommended_model"], "Gemini 4 Hydrogen Medium")
+        self.assertEqual(serialized_issue["recommended_model"], "Gemini Helium Medium")
         self.assertEqual(len(bundle.open_prs), 1)
         self.assertEqual(bundle.open_prs[0].number, 5)
         self.assertEqual(
@@ -655,7 +655,7 @@ class TestBatchPlanning(unittest.TestCase):
                 suggested_ceremony=CeremonyLevel.N2,
                 requires_adr_review=False,
                 model_profile=ModelProfile.FAST,
-                recommended_model="Gemini 4 Hydrogen Medium",
+                recommended_model="Gemini Helium Medium",
                 referenced_files=["src/project_manager/cli.py"],
             ),
             BatchIssue(

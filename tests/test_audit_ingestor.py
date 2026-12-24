@@ -102,7 +102,7 @@ class TestAuditIngestor(unittest.TestCase):
         title, body, labels = build_finding_issue_payload(finding)
         self.assertEqual(title, "refactor: atender hallazgo AUD-099 en my_func")
         self.assertIn("**Ceremony:** N1", body)
-        self.assertIn("**Model:** fast (Gemini 4 Hydrogen Medium)", body)
+        self.assertIn("**Model:** fast (Gemini Helium Medium)", body)
         self.assertIn("`src/mod.py` (L12-L34)", body)
         self.assertIn("`my_func`", body)
         self.assertEqual(labels, [])
@@ -137,7 +137,7 @@ class TestAuditIngestor(unittest.TestCase):
         _, injected_body, _ = build_finding_issue_payload(ceremony_only_finding)
         self.assertTrue(
             injected_body.startswith(
-                "**Ceremony:** N2\n**Model:** fast (Gemini 4 Hydrogen Medium)\n"
+                "**Ceremony:** N2\n**Model:** fast (Gemini Helium Medium)\n"
             )
         )
 
@@ -172,7 +172,7 @@ class TestAuditIngestor(unittest.TestCase):
         self.assertIn("src/project_manager/inspector.py", report.items[0].referenced_files)
         self.assertEqual(report.items[1].suggested_ceremony, CeremonyLevel.N1)
         self.assertEqual(report.items[1].model_profile, ModelProfile.FAST)
-        self.assertEqual(report.items[1].recommended_model, "Gemini 4 Hydrogen Medium")
+        self.assertEqual(report.items[1].recommended_model, "Gemini Helium Medium")
         self.assertEqual(report.created_issue_numbers, [])
         self.assertEqual(report.recommended_order, [])
 
