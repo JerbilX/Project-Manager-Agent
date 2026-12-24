@@ -25,7 +25,7 @@ jobs:
       github.event_name == 'pull_request' ||
       (github.event_name == 'pull_request_review' &&
        (github.event.pull_request.base.ref == 'dev' || github.event.pull_request.base.ref == 'main'))
-    uses: JerbilX/Dotfiles-v3/.github/workflows/pr-policy.yml@dev
+    uses: JerbilX/Dotfiles-v3/.github/workflows/pr-policy.yml@main
 
   check:
     needs: [pr-policy]
